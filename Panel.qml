@@ -208,6 +208,7 @@ Panel {
               width: parent.width
               elide: Text.ElideMiddle
               text: root.browsing ? root.browsePath
+                : root.svc && root.svc.notice ? root.svc.notice
                 : (root.svc && root.svc.folder ? root.svc.folder : "No folder selected")
               color: Qt.darker(root.fg, 1.6)
               font.family: root.fontFamily
@@ -221,6 +222,14 @@ Panel {
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(4)
 
+            Button {
+              iconText: "\uf052"   // eject
+              tooltipText: "Eject drive: stop, unmount and power it off so it can be unplugged"
+              foreground: root.fg
+              visible: !root.browsing && root.svc !== null && root.svc.ejectable
+              enabled: root.svc !== null && !root.svc.ejecting
+              onClicked: root.svc.eject()
+            }
             Button {
               iconText: "󰍉"
               tooltipText: "Search all drives"

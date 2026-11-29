@@ -76,8 +76,14 @@ Item {
   readonly property bool hasTracks: tracks.length > 0
   readonly property bool playing: player.playbackState === MediaPlayer.PlayingState
   readonly property bool paused: player.playbackState === MediaPlayer.PausedState
-  readonly property real position: player.position
-  readonly property real duration: player.duration
+  // Nothing is loaded after Stop, an eject or a restore, so no file on the
+  // drive is held open; the track and spot are kept and loaded on play.
+  readonly property bool loaded: String(player.source) !== ""
+  property real _heldPositionMs: 0
+  readonly property real position: loaded ? player.position : _heldPositionMs
+  readonly property real duration: loaded ? player.duration : heldDurationMs()
+  // Shown in the popup header after an eject, until something else happens.
+  property string notice: ""
   property real volume: 0.8
 
   readonly property var current: infoAt(index)
@@ -162,6 +168,7 @@ Item {
     _restoring = false
     _pendingSeekMs = -1
     _startTrack = startTrack || ""
+    notice = ""
     folder = path
     tracks = []
     order = []
@@ -205,6 +212,8 @@ Item {
     pos = p
     index = i
     lastError = ""
+    notice = ""
+    _heldPositionMs = 0
     resetSpectrum()
     var start = musicStartMs(tracks[i])
     if (start > 0) _pendingSeekMs = start
@@ -229,9 +238,15 @@ Item {
     return repeat === "one" ? pos : nextPos()
   }
 
+  function heldDurationMs() {
+    var a = index >= 0 ? _analysis[tracks[index]] : null
+    return a ? a.durationMs : 0
+  }
+
   function togglePlay() {
     if (!hasTracks) return
     if (index < 0) { playAt(0); return }
+    if (!loaded) { resumeHeld(); return }
     if (playing) { finishFade(); player.pause() }
     else player.play()
   }
@@ -249,8 +264,16 @@ Item {
 
   function previous() {
     // Like most players: a press a few seconds in restarts the track.
+    if (!loaded) { playAt(Math.max(0, pos - (_heldPositionMs > 3000 ? 0 : 1)), 0); return }
     if (player.position > 3000 || pos <= 0) { player.position = musicStartMs(tracks[index]); if (!playing) player.play() }
     else playAt(pos - 1)
+  }
+
+  // Loads the current track and plays it from the held spot.
+  function resumeHeld() {
+    var at = _heldPositionMs
+    playAt(pos, 0)
+    if (at > 0) { _pendingSeekMs = at; _posValue = at }
   }
 
   // Shuffle on: what has played stays as history and the rest is shuffled.
@@ -285,12 +308,84 @@ Item {
     requestNearbyMeta()
   }
 
+  // Stop also lets go of every file the player has open (both decks, the
+  // visualizer and the tag/loudness scans), so the drive can be unmounted
+  // or unplugged safely. Play loads the track again.
   function stop() {
     finishFade()
     player.stop()
+    releaseFiles(false)
+    _heldPositionMs = 0
+  }
+
+  // full: also stop folder scans and search indexing (for an eject).
+  function releaseFiles(full) {
+    finishFade()
+    var decks = [deckA, deckB]
+    for (var k = 0; k < decks.length; k++) {
+      decks[k].halt()
+      decks[k].source = ""
+      decks[k].trackPath = ""
+    }
+    resetSpectrum()
+    analyseProc.running = false
+    _pendingAnalysis = []
+    _requestedAnalysis = ({})
+    infoProc.running = false
+    _pendingMeta = []
+    // Anything asked for but not yet read is asked for again later.
+    var requested = ({})
+    for (var path in meta) requested[path] = true
+    _requestedMeta = requested
+    if (full) {
+      scanProc.running = false
+      scanning = false
+      indexProc.running = false
+      indexing = false
+    }
+  }
+
+  // Releases the drive the current folder is on, then unmounts and powers
+  // it off (bin/eject). Only drives udisks mounted under /run/media/$USER.
+  readonly property bool ejectable: folder.indexOf("/run/media/" + user + "/") === 0
+  property bool ejecting: false
+
+  function eject() {
+    if (!ejectable || ejecting) return
+    _resume = resumePoint()   // replugging the drive comes back to this spot
+    saveTimer.restart()
+    var path = folder
+    stop()
+    releaseFiles(true)
+    tracks = []
+    order = []
+    pos = -1
+    index = -1
+    folder = ""
+    searchResults = []
+    lastError = ""
+    notice = "Ejecting…"
+    ejecting = true
+    ejectProc.command = [binDir + "/eject", path]
+    ejectProc.running = true
+  }
+
+  Process {
+    id: ejectProc
+    stdout: SplitParser {
+      onRead: function(line) {
+        try {
+          var r = JSON.parse(line)
+          root.notice = r.message || ""
+          if (!r.ok) root.lastError = r.message || "Could not eject"
+        } catch (e) {}
+      }
+    }
+    onExited: root.ejecting = false
   }
 
   function seek(ms) {
+    if (!loaded) { _heldPositionMs = Math.max(0, ms); return }
     if (player.seekable) player.position = Math.max(0, Math.min(ms, player.duration))
   }
 
@@ -363,7 +458,7 @@ Item {
     meta = next
   }
 
-  // omarchy-shell usbplayer <toggle|next|previous|stop|shuffle|crossfade <s>|volume <0-100>|search <q>|results|playResult <n>|reindex|repeat <off|all|one|cycle>|open <dir>|status>
+  // omarchy-shell usbplayer <toggle|next|previous|stop|eject|shuffle|crossfade <s>|volume <0-100>|search <q>|results|playResult <n>|reindex|repeat <off|all|one|cycle>|open <dir>|status>
   // so playback can be bound to keys in ~/.config/hypr/bindings.lua.
   IpcHandler {
     target: "usbplayer"
@@ -371,6 +466,7 @@ Item {
     function next(): void { root.next() }
     function previous(): void { root.previous() }
     function stop(): void { root.stop() }
+    function eject(): void { root.eject() }
     function open(path: string): void { root.openFolder(path, true) }
     function seek(seconds: real): void { root.seek(seconds * 1000) }
     function shuffle(): void { root.toggleShuffle() }
@@ -402,7 +498,7 @@ Item {
         fading: root._fadingDeck !== null, gains: [Math.round(deckA.gain * 100), Math.round(deckB.gain * 100)],
         upNext: root.order.slice(root.pos + 1, root.pos + 7).map(function(i) { return root.infoAt(i) }),
         spectrumFrames: Object.keys(root._frames).length, levels: root.levels.map(function(v) { return Math.round(v * 100) }),
-        error: root.lastError
+        error: root.lastError, loaded: root.loaded, notice: root.notice, ejectable: root.ejectable,
       })
     }
   }
@@ -520,7 +616,7 @@ Item {
     return {
       folder: folder,
       track: tracks[index],
-      positionMs: Math.round(player.position),
+      positionMs: Math.round(position),
       order: shuffle ? order : null
     }
   }
@@ -537,14 +633,9 @@ Item {
     if (t < 0) { pos = 0; index = order[0]; requestNearbyMeta(); return }
     pos = order.indexOf(t)
     index = t
-    // Load it paused at the saved spot; the deck seeks once it has loaded.
-    player.halt()
-    player.gain = 1
-    _pendingSeekMs = saved.positionMs || 0
-    player.trackPath = tracks[t]
-    player.level = levelFor(tracks[t])
-    player.source = fileUrl(tracks[t])
-    _posValue = _pendingSeekMs
+    // Held, not loaded: no file on the drive is opened until play.
+    _heldPositionMs = saved.positionMs || 0
+    _posValue = _heldPositionMs
     requestNearbyMeta()
   }
 
@@ -898,7 +989,7 @@ Item {
       // Only reached without a crossfade (turned off, or a seek past it).
       if (mediaStatus === MediaPlayer.EndOfMedia) {
         if (root.autoNextPos() >= 0) root.playAt(root.autoNextPos(), 0)
-        else stop()
+        else root.stop()
       }
     }
 

@@ -29,7 +29,8 @@ settings for the widget (or `"rootPath": "/home/you/Music"` on its
 
 `ffmpeg` (ffmpeg/ffprobe), `jq`, `python3` (standard library only),
 `qt6-multimedia`, and `setpriv`/`nice` (util-linux/coreutils) for the
-background helpers. No privileges are needed: everything runs as you, reads
+background helpers, and `udisksctl`, `findmnt`, `lsblk` and `fuser` for the
+eject button. No privileges are needed: everything runs as you, reads
 only the folders you browse or search (by default the drives mounted under
 `/run/media/$USER`; open a USB drive in the file manager once to mount it),
 and writes only to `~/.cache/usb-player` and `~/.local/state/usb-player`.
@@ -47,6 +48,17 @@ libraries organised as `Artist - Album/NN. Artist - Title.mp3`.
   a spectrum visualizer of the playing track, seek and volume, shuffle, repeat,
   prev/play/stop/next, the previous track, and a scrollable "Up next" queue of
   every remaining track (click any of them to jump to it).
+- Safe removal: **Stop** lets go of every file the player has open on the
+  drive (both crossfade decks, the visualizer and the tag/loudness scans), so
+  the drive can be unmounted or unplugged; Play loads the track again. The
+  end of a folder stops the same way. After a restart the player holds your
+  spot without opening any file until you press play.
+- Eject: the  button in the popup header (shown when the folder is on a
+  removable drive under `/run/media/$USER`) stops playback, releases the
+  drive, flushes buffers, unmounts it and powers it off (`bin/eject`, via
+  udisks). If another program still has files open on it, it says which one.
+  Internal disks and other mounts are never touched. Plugging the drive back
+  in and opening the popup comes back to the same spot.
 - Popup keys: Esc closes (in the search field it clears the search first),
   Space or Enter plays/pauses, ←/→ previous/next, ↑/↓ volume, `s` shuffle,
   `r` repeat, `/` or `f` search, Tab moves to the next bar panel.
@@ -122,7 +134,7 @@ Set in Omarchy's settings for the widget, or inline on its entry in
 ## Keybindings / scripting
 
 ```bash
-omarchy-shell usbplayer toggle | next | previous | stop | shuffle
+omarchy-shell usbplayer toggle | next | previous | stop | eject | shuffle
 omarchy-shell usbplayer repeat off | all | one | cycle
 omarchy-shell usbplayer crossfade 5
 omarchy-shell usbplayer skipSilence true|false
