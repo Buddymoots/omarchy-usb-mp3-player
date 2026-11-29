@@ -1,0 +1,923 @@
+import QtQuick
+import QtMultimedia
+import Quickshell
+import Quickshell.Io
+
+// Headless playback engine for the USB MP3 Player. Kept loaded so music keeps
+// playing while the bar widget is reloaded or its popup is closed.
+Item {
+  id: root
+
+  property var shell: null
+
+  readonly property string home: Quickshell.env("HOME")
+  readonly property string user: Quickshell.env("USER")
+  readonly property string cacheDir: (Quickshell.env("XDG_CACHE_HOME") || home + "/.cache") + "/usb-player"
+  readonly property string binDir: localPath(Qt.resolvedUrl("bin"))
+  readonly property string defaultRoot: "/run/media/" + user
+  readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || home + "/.local/state") + "/usb-player"
+
+  property string folder: ""
+  property var tracks: []
+  // Play order: track indices, in folder order or shuffled. `pos` is the
+  // current place in it and `index` the playing track (order[pos]).
+  property var order: []
+  property int pos: -1
+  property int index: -1
+  property bool shuffle: false
+  // "off", "all" (wrap from the last track in the order to the first) or
+  // "one" (replay the current track when it ends; Next still skips).
+  property string repeat: "off"
+  property bool scanning: false
+  property string lastError: ""
+
+  // path -> { title, artist, album, art }
+  property var meta: ({})
+  property var _pendingMeta: []
+  property var _requestedMeta: ({})
+  property int _consecutiveErrors: 0
+  property bool _autoplayAfterScan: true
+  property string _startTrack: ""
+
+  // Where playback was, saved so a restart comes back to it (paused):
+  // { folder, track, positionMs, order }. Kept as loaded until the folder
+  // can be reopened, so a drive that isn't mounted yet doesn't erase it.
+  property var _resume: null
+  property bool _restoring: false
+  property real _pendingSeekMs: -1
+
+  // Spectrum of the playing track, computed by bin/spectrum from the file
+  // itself and looked up by playback position, so it follows seeks/pauses.
+  readonly property int barCount: 32
+  readonly property int spectrumFps: 30
+  readonly property int outputLatencyMs: 60
+  property var levels: emptyLevels()
+  property var _frames: ({})
+  property real _posValue: 0
+  property real _posStamp: 0
+
+  // Two decks so tracks can crossfade: `player` is the one playing the
+  // current track, `_fadingDeck` the previous track while it fades out.
+  property MediaPlayer player: deckA
+  property MediaPlayer _fadingDeck: null
+  // Overlap at the natural end of a track (0 = none), and when skipping.
+  // A preference on the widget's shell.json entry (crossfadeSec).
+  property int crossfadeMs: 5000
+  // Start where the music starts and move on where it ends, skipping the
+  // silence many rips have at either end (measured by bin/analyse).
+  property bool skipSilence: true
+  // Play every track at about the same loudness. Qt can't play above full
+  // volume, so quiet tracks are only raised as far as the volume leaves room.
+  property bool levelLoudness: true
+  readonly property real targetLufs: -12
+  readonly property int maxCrossfadeMs: 12000
+  readonly property int skipFadeMs: 600
+
+  readonly property bool hasTracks: tracks.length > 0
+  readonly property bool playing: player.playbackState === MediaPlayer.PlayingState
+  readonly property bool paused: player.playbackState === MediaPlayer.PausedState
+  readonly property real position: player.position
+  readonly property real duration: player.duration
+  property real volume: 0.8
+
+  readonly property var current: infoAt(index)
+  readonly property var previousTrack: infoAt(trackAtPos(pos - 1))
+  readonly property var nextTrack: infoAt(trackAtPos(nextPos()))
+
+  // ------------------------------------------------------------- helpers
+
+  function localPath(url) {
+    var s = String(url || "")
+    if (s.indexOf("file://") === 0) s = s.substring(7)
+    return decodeURIComponent(s)
+  }
+
+  function fileUrl(path) {
+    if (!path) return ""
+    return "file://" + String(path).split("/").map(encodeURIComponent).join("/")
+  }
+
+  function baseName(path) {
+    var name = String(path || "").split("/").pop()
+    return name.replace(/\.mp3$/i, "")
+  }
+
+  function emptyLevels() {
+    var list = []
+    for (var i = 0; i < barCount; i++) list.push(0)
+    return list
+  }
+
+  function trackAtPos(p) {
+    return p >= 0 && p < order.length ? order[p] : -1
+  }
+
+  // Fisher-Yates over a copy.
+  function shuffled(list) {
+    var a = list.slice()
+    for (var i = a.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1))
+      var t = a[i]; a[i] = a[j]; a[j] = t
+    }
+    return a
+  }
+
+  function folderOrder() {
+    var a = new Array(tracks.length)
+    for (var i = 0; i < a.length; i++) a[i] = i
+    return a
+  }
+
+  function infoAt(i) {
+    if (i < 0 || i >= tracks.length) return null
+    var path = tracks[i]
+    var m = meta[path] || {}
+    return {
+      index: i,
+      path: path,
+      title: m.title || baseName(path),
+      artist: m.artist || "",
+      album: m.album || "",
+      art: m.art ? fileUrl(m.art) : ""
+    }
+  }
+
+  function formatTime(ms) {
+    if (!ms || ms < 0) return "0:00"
+    var total = Math.floor(ms / 1000)
+    var h = Math.floor(total / 3600)
+    var m = Math.floor((total % 3600) / 60)
+    var s = total % 60
+    var ss = s < 10 ? "0" + s : "" + s
+    if (h > 0) return h + ":" + (m < 10 ? "0" + m : m) + ":" + ss
+    return m + ":" + ss
+  }
+
+  // ------------------------------------------------------------- actions
+
+  // Scans path and plays it; with startTrack, playback starts at that file.
+  function openFolder(path, autoplay, startTrack) {
+    if (!path) return
+    stop()
+    _restoring = false
+    _pendingSeekMs = -1
+    _startTrack = startTrack || ""
+    folder = path
+    tracks = []
+    order = []
+    pos = -1
+    index = -1
+    lastError = ""
+    _autoplayAfterScan = autoplay !== false
+    _scanBuffer = []
+    scanning = true
+    scanProc.command = [binDir + "/scan", path]
+    scanProc.running = true
+  }
+
+  // Plays track i (an index into tracks), keeping the play order.
+  function play(i) {
+    if (i < 0 || i >= tracks.length) return
+    var p = order.indexOf(i)
+    if (p < 0) return
+    playAt(p)
+  }
+
+  // Plays position p of the order. With fadeMs > 0 and something playing,
+  // the current track fades out on its deck while p fades in on the other.
+  function playAt(p, fadeMs) {
+    var i = trackAtPos(p)
+    if (i < 0) return
+    var fade = fadeMs === undefined ? skipFadeMs : fadeMs
+    _pendingSeekMs = -1
+    var old = player
+    var incoming = player === deckA ? deckB : deckA
+    finishFade()
+    if (fade > 0 && old.playbackState === MediaPlayer.PlayingState) {
+      _fadingDeck = old
+      old.fadeTo(0, fade, Easing.InSine)       // cos curve
+      incoming.gain = 0
+      incoming.fadeTo(1, fade, Easing.OutSine) // sin curve: equal power
+    } else {
+      old.halt()
+      incoming.gain = 1
+    }
+    pos = p
+    index = i
+    lastError = ""
+    resetSpectrum()
+    var start = musicStartMs(tracks[i])
+    if (start > 0) _pendingSeekMs = start
+    _posValue = start
+    _posStamp = Date.now()
+    incoming.trackPath = tracks[i]
+    incoming.level = levelFor(tracks[i])
+    player = incoming
+    player.source = fileUrl(tracks[i])
+    player.play()
+    requestNearbyMeta()
+  }
+
+  // Cuts off a track that is still fading out.
+  function finishFade() {
+    if (_fadingDeck) _fadingDeck.halt()
+    _fadingDeck = null
+  }
+
+  // Where playback goes when the current track ends by itself, or -1.
+  function autoNextPos() {
+    return repeat === "one" ? pos : nextPos()
+  }
+
+  function togglePlay() {
+    if (!hasTracks) return
+    if (index < 0) { playAt(0); return }
+    if (playing) { finishFade(); player.pause() }
+    else player.play()
+  }
+
+  // Position Next goes to: wraps with repeat-all, -1 at the end otherwise.
+  function nextPos() {
+    if (pos + 1 < order.length) return pos + 1
+    return repeat === "all" && order.length > 0 ? 0 : -1
+  }
+
+  function next() {
+    var p = nextPos()
+    if (p >= 0) playAt(p)
+  }
+
+  function previous() {
+    // Like most players: a press a few seconds in restarts the track.
+    if (player.position > 3000 || pos <= 0) { player.position = musicStartMs(tracks[index]); if (!playing) player.play() }
+    else playAt(pos - 1)
+  }
+
+  // Shuffle on: what has played stays as history and the rest is shuffled.
+  // Shuffle off: back to folder order, carrying on from the current track.
+  function setShuffle(on) {
+    shuffle = on
+    if (!hasTracks) return
+    if (on) {
+      var history = pos >= 0 ? order.slice(0, pos + 1) : []
+      var played = ({})
+      for (var k = 0; k < history.length; k++) played[history[k]] = true
+      var rest = folderOrder().filter(function(i) { return !played[i] })
+      order = history.concat(shuffled(rest))
+    } else {
+      order = folderOrder()
+      if (index >= 0) pos = index
+    }
+    requestNearbyMeta()
+  }
+
+  function toggleShuffle() {
+    setShuffle(!shuffle)
+  }
+
+  function setRepeat(mode) {
+    if (mode === "off" || mode === "all" || mode === "one") repeat = mode
+  }
+
+  // off -> all -> one -> off
+  function cycleRepeat() {
+    repeat = repeat === "off" ? "all" : repeat === "all" ? "one" : "off"
+    requestNearbyMeta()
+  }
+
+  function stop() {
+    finishFade()
+    player.stop()
+  }
+
+  function seek(ms) {
+    if (player.seekable) player.position = Math.max(0, Math.min(ms, player.duration))
+  }
+
+  function setCrossfade(ms) {
+    crossfadeMs = Math.round(Math.max(0, Math.min(maxCrossfadeMs, ms)))
+  }
+
+  // Preference changes the user makes (popup controls, IPC). The widget
+  // saves these to its shell.json entry; values the widget applies from
+  // that entry use the plain setters and don't come back through here.
+  signal preferencesEdited(var changes)
+
+  // Set once a widget has applied its shell.json preferences. The service
+  // outlives plugin reloads, so after one it already holds current values.
+  property bool preferencesApplied: false
+
+  function editPreference(key, value) {
+    if (key === "crossfadeSec") {
+      setCrossfade(Number(value) * 1000)
+      preferencesEdited({ crossfadeSec: Math.round(crossfadeMs / 1000) })
+    } else if (key === "skipSilence" || key === "levelLoudness") {
+      root[key] = value === true || value === "true"
+      var changes = {}
+      changes[key] = root[key]
+      preferencesEdited(changes)
+    }
+  }
+
+  function setVolume(v) {
+    volume = Math.max(0, Math.min(1, v))
+  }
+
+  // ------------------------------------------------------------- metadata
+
+  function requestNearbyMeta() {
+    var wanted = [pos, pos + 1, pos - 1, pos + 2, nextPos()]
+    for (var k = 0; k < wanted.length; k++) requestMeta(trackAtPos(wanted[k]))
+    // The playing track first, then whatever plays next.
+    requestAnalysis(trackAtPos(pos))
+    requestAnalysis(trackAtPos(autoNextPos()))
+    requestAnalysis(trackAtPos(nextPos()))
+  }
+
+  // Queues tag/artwork lookup for track i; the "Up next" list calls this
+  // for each row as it scrolls into view.
+  function requestMeta(i) {
+    if (i < 0 || i >= tracks.length) return
+    var path = tracks[i]
+    if (_requestedMeta[path]) return
+    _requestedMeta[path] = true
+    _pendingMeta = _pendingMeta.concat([path])
+    pumpMeta()
+  }
+
+  function pumpMeta() {
+    if (infoProc.running || _pendingMeta.length === 0) return
+    var batch = _pendingMeta.slice(0, 4)
+    _pendingMeta = _pendingMeta.slice(4)
+    infoProc.command = [binDir + "/track-info", cacheDir].concat(batch)
+    infoProc.running = true
+  }
+
+  function applyMeta(line) {
+    var parsed
+    try { parsed = JSON.parse(line) } catch (e) { return }
+    if (!parsed || !parsed.path) return
+    var next = ({})
+    for (var key in meta) next[key] = meta[key]
+    next[parsed.path] = parsed
+    meta = next
+  }
+
+  // omarchy-shell usbplayer <toggle|next|previous|stop|shuffle|crossfade <s>|volume <0-100>|search <q>|results|playResult <n>|reindex|repeat <off|all|one|cycle>|open <dir>|status>
+  // so playback can be bound to keys in ~/.config/hypr/bindings.lua.
+  IpcHandler {
+    target: "usbplayer"
+    function toggle(): void { root.togglePlay() }
+    function next(): void { root.next() }
+    function previous(): void { root.previous() }
+    function stop(): void { root.stop() }
+    function open(path: string): void { root.openFolder(path, true) }
+    function seek(seconds: real): void { root.seek(seconds * 1000) }
+    function shuffle(): void { root.toggleShuffle() }
+    function crossfade(seconds: real): void { root.editPreference("crossfadeSec", Math.round(seconds)) }
+    function volume(percent: real): void { root.setVolume(percent / 100) }
+    function reindex(): void { root.ensureIndex("", true) }
+    function skipSilence(on: bool): void { root.editPreference("skipSilence", on) }
+    function levelLoudness(on: bool): void { root.editPreference("levelLoudness", on) }
+    // Starts a drive-wide search; read it back with `results`.
+    function search(query: string): void { root.ensureIndex(""); root.search(query) }
+    function results(): string {
+      return JSON.stringify({ query: root.searchQuery, searching: root.searching, indexing: root.indexing,
+        indexedTracks: root.indexedTracks, results: root.searchResults })
+    }
+    // Plays result n (0-based) of the last search.
+    function playResult(n: int): void { root.playResult(root.searchResults[n]) }
+    // "cycle" steps off -> all -> one, like the button.
+    function repeat(mode: string): void { if (mode === "cycle") root.cycleRepeat(); else root.setRepeat(mode) }
+    function status(): string {
+      return JSON.stringify({
+        folder: root.folder, tracks: root.tracks.length, scanning: root.scanning,
+        playing: root.playing, position: root.position, duration: root.duration,
+        current: root.current, previous: root.previousTrack, next: root.nextTrack,
+        shuffle: root.shuffle, repeat: root.repeat, crossfade: root.crossfadeMs / 1000,
+        volume: Math.round(root.volume * 100),
+        skipSilence: root.skipSilence, levelLoudness: root.levelLoudness,
+        analysis: root._analysis[root.tracks[root.index]] || null,
+        levelDb: Math.round(20 * Math.log(root.player.level) / Math.LN10 * 10) / 10,
+        fading: root._fadingDeck !== null, gains: [Math.round(deckA.gain * 100), Math.round(deckB.gain * 100)],
+        upNext: root.order.slice(root.pos + 1, root.pos + 7).map(function(i) { return root.infoAt(i) }),
+        spectrumFrames: Object.keys(root._frames).length, levels: root.levels.map(function(v) { return Math.round(v * 100) }),
+        error: root.lastError
+      })
+    }
+  }
+
+  // ------------------------------------------------------------- analysis
+
+  // path -> { startMs, endMs, durationMs, lufs }
+  property var _analysis: ({})
+  property var _pendingAnalysis: []
+  property var _requestedAnalysis: ({})
+
+  function requestAnalysis(i) {
+    if (i < 0 || i >= tracks.length) return
+    var path = tracks[i]
+    if (_requestedAnalysis[path]) return
+    _requestedAnalysis[path] = true
+    _pendingAnalysis = _pendingAnalysis.concat([path])
+    pumpAnalysis()
+  }
+
+  // One file at a time (about a second each), so the playing track's
+  // result is never stuck behind a batch.
+  function pumpAnalysis() {
+    if (analyseProc.running || _pendingAnalysis.length === 0) return
+    var path = _pendingAnalysis[0]
+    _pendingAnalysis = _pendingAnalysis.slice(1)
+    analyseProc.command = ["setpriv", "--pdeathsig", "TERM", "nice", "-n", "10",
+      "python3", "-I", binDir + "/analyse", cacheDir, path]
+    analyseProc.running = true
+  }
+
+  function applyAnalysis(line) {
+    var a
+    try { a = JSON.parse(line) } catch (e) { return }
+    if (!a || !a.path || !(a.durationMs > 0)) return
+    _analysis[a.path] = a
+    // A deck already playing this track picks up its level now, and skips
+    // the lead-in if it is still in it.
+    var decks = [deckA, deckB]
+    for (var k = 0; k < decks.length; k++) {
+      var d = decks[k]
+      if (d.trackPath !== a.path) continue
+      d.fadeLevel(levelFor(a.path))
+      var start = musicStartMs(a.path)
+      if (d === player && playing && start > 0 && d.position < start) d.position = start
+    }
+  }
+
+  function musicStartMs(path) {
+    var a = skipSilence ? _analysis[path] : null
+    return a ? a.startMs : 0
+  }
+
+  // Where the current track's music ends: the end of the file unless
+  // silence skipping knows better.
+  function musicEndMs() {
+    var a = skipSilence ? _analysis[tracks[index]] : null
+    return a && a.endMs > 0 && a.endMs <= player.duration ? a.endMs : player.duration
+  }
+
+  // Linear volume factor bringing a track to targetLufs (1 when unknown).
+  function levelFor(path) {
+    var a = levelLoudness ? _analysis[path] : null
+    if (!a || a.lufs === null || a.lufs === undefined) return 1
+    var db = Math.max(-15, Math.min(9, targetLufs - a.lufs))
+    return Math.pow(10, db / 20)
+  }
+
+  function relevel() {
+    deckA.fadeLevel(levelFor(deckA.trackPath))
+    deckB.fadeLevel(levelFor(deckB.trackPath))
+  }
+
+  Process {
+    id: analyseProc
+    stdout: SplitParser {
+      onRead: function(line) { root.applyAnalysis(line) }
+    }
+    onExited: root.pumpAnalysis()
+  }
+
+  // ------------------------------------------------------------- settings
+
+  property bool _settingsLoaded: false
+
+  function applySettings(textValue) {
+    var saved
+    try { saved = JSON.parse(textValue || "{}") } catch (e) { saved = {} }
+    if (saved && saved.resume && saved.resume.folder && saved.resume.track) _resume = saved.resume
+    if (saved && typeof saved.volume === "number") setVolume(saved.volume)
+    if (saved && typeof saved.shuffle === "boolean") setShuffle(saved.shuffle)
+    if (saved && typeof saved.repeat === "string") setRepeat(saved.repeat)
+    // Preferences saved here by older versions; the widget moves them into
+    // its shell.json entry once (see BarWidget.qml), then they're dropped.
+    var legacy = {}
+    var found = false
+    if (saved && typeof saved.crossfadeMs === "number") { legacy.crossfadeSec = Math.round(saved.crossfadeMs / 1000); found = true }
+    if (saved && typeof saved.skipSilence === "boolean") { legacy.skipSilence = saved.skipSilence; found = true }
+    if (saved && typeof saved.levelLoudness === "boolean") { legacy.levelLoudness = saved.levelLoudness; found = true }
+    legacyPreferences = found ? legacy : null
+    _settingsLoaded = true
+    restoreIfPending()
+  }
+
+  // Reopens the saved folder at the saved track. Called at startup and again
+  // when the popup opens, in case the drive has been mounted since.
+  function restoreIfPending() {
+    if (!_resume || hasTracks || scanning) return
+    openFolder(_resume.folder, false)
+    _restoring = true
+  }
+
+  function resumePoint() {
+    if (!hasTracks || index < 0) return _resume
+    return {
+      folder: folder,
+      track: tracks[index],
+      positionMs: Math.round(player.position),
+      order: shuffle ? order : null
+    }
+  }
+
+  // Called once the scan of a restored folder finishes.
+  function finishRestore() {
+    var saved = _resume
+    _restoring = false
+    if (!hasTracks) { folder = ""; lastError = ""; return }  // drive not there yet
+    var t = tracks.indexOf(saved.track)
+    var o = saved.order
+    var valid = shuffle && o && o.length === tracks.length && o.every(function(i) { return i >= 0 && i < tracks.length })
+    order = valid ? o : (shuffle ? shuffled(folderOrder()) : folderOrder())
+    if (t < 0) { pos = 0; index = order[0]; requestNearbyMeta(); return }
+    pos = order.indexOf(t)
+    index = t
+    // Load it paused at the saved spot; the deck seeks once it has loaded.
+    player.halt()
+    player.gain = 1
+    _pendingSeekMs = saved.positionMs || 0
+    player.trackPath = tracks[t]
+    player.level = levelFor(tracks[t])
+    player.source = fileUrl(tracks[t])
+    _posValue = _pendingSeekMs
+    requestNearbyMeta()
+  }
+
+  // Preferences from an older settings file, waiting for the widget to move
+  // them into shell.json: { crossfadeSec, skipSilence, levelLoudness }.
+  property var legacyPreferences: null
+
+  function dropLegacyPreferences() {
+    legacyPreferences = null
+    saveTimer.restart()   // rewrite the file without them
+  }
+
+  // Crossfade length, skip silence and level volume are preferences: they
+  // live inline on the widget's shell.json entry, which the widget applies
+  // here and writes back when they change. Only playback state is saved in
+  // this file. Saving waits for a pause in changes, so a drag writes once.
+  onVolumeChanged: if (_settingsLoaded) saveTimer.restart()
+  onShuffleChanged: if (_settingsLoaded) saveTimer.restart()
+  onRepeatChanged: if (_settingsLoaded) saveTimer.restart()
+  onLevelLoudnessChanged: relevel()
+  onIndexChanged: if (_settingsLoaded && !_restoring) saveTimer.restart()
+
+  // Keep the saved position roughly current while playing.
+  Timer {
+    interval: 10000
+    repeat: true
+    running: root.playing
+    onTriggered: saveTimer.restart()
+  }
+
+  Timer {
+    id: saveTimer
+    interval: 600
+    onTriggered: {
+      mkdirProc.running = true
+    }
+  }
+
+  Process {
+    id: mkdirProc
+    command: ["mkdir", "-p", root.stateDir]
+    onExited: {
+      var state = {
+        volume: root.volume, shuffle: root.shuffle, repeat: root.repeat,
+        resume: root._restoring ? root._resume : root.resumePoint()
+      }
+      // Kept until the widget has moved them, so they can't be lost.
+      if (root.legacyPreferences) {
+        state.crossfadeMs = root.legacyPreferences.crossfadeSec * 1000
+        state.skipSilence = root.legacyPreferences.skipSilence
+        state.levelLoudness = root.legacyPreferences.levelLoudness
+      }
+      settingsFile.setText(JSON.stringify(state, null, 2) + "\n")
+    }
+  }
+
+  FileView {
+    id: settingsFile
+    path: root.stateDir + "/settings.json"
+    watchChanges: false
+    atomicWrites: true
+    printErrors: false
+    onLoaded: root.applySettings(text())
+    onLoadFailed: root.applySettings("")
+  }
+
+  // ------------------------------------------------------------- search
+
+  // Drive-wide search over an index of every mp3 under the browse root,
+  // built by bin/index and refreshed daily or when drives change.
+  readonly property string indexFile: cacheDir + "/index.tsv"
+  property string indexRoot: defaultRoot
+  property bool indexing: false
+  property int indexedTracks: 0
+  property string searchQuery: ""
+  property bool searching: false
+  property var searchResults: []
+  property var _searchBuffer: []
+
+  // force = rebuild even when the index is fresh.
+  function ensureIndex(rootPath, force) {
+    if (rootPath) indexRoot = rootPath
+    if (indexing) return
+    indexing = true
+    indexProc.command = ["setpriv", "--pdeathsig", "TERM", "python3", "-I", binDir + "/index",
+      indexRoot, indexFile].concat(force ? [] : ["--if-stale"])
+    indexProc.running = true
+  }
+
+  // While a search runs, a newer query waits for it and then runs; the
+  // older results are dropped.
+  function search(query) {
+    searchQuery = String(query || "")
+    // One letter matches nearly everything; wait for a second.
+    if (searchQuery.replace(/[^0-9A-Za-z\u00C0-\uFFFF]/g, "").length < 2) {
+      searching = false
+      searchResults = []
+      return
+    }
+    searching = true
+    if (searchProc.running) return
+    if (indexing && indexedTracks === 0) return   // runs when the index is ready
+    _searchBuffer = []
+    _searchedQuery = searchQuery
+    searchProc.command = ["python3", "-I", binDir + "/search", indexFile, searchQuery]
+    searchProc.running = true
+  }
+
+  property string _searchedQuery: ""
+
+  // An album result plays the album; a track result plays its album from it.
+  function playResult(result) {
+    if (!result) return
+    if (result.kind === "album") openFolder(result.path, true)
+    else if (result.kind === "track") openFolder(result.albumPath, true, result.path)
+  }
+
+  Process {
+    id: indexProc
+    stdout: SplitParser {
+      onRead: function(line) {
+        var m = /^built (\d+)/.exec(String(line))
+        if (m) root.indexedTracks = Number(m[1])
+      }
+    }
+    onExited: function(code) {
+      root.indexing = false
+      indexMeta.reload()
+      if (root.searchQuery && !searchProc.running) root.search(root.searchQuery)
+    }
+  }
+
+  FileView {
+    id: indexMeta
+    path: root.indexFile + ".json"
+    watchChanges: false
+    printErrors: false
+    onLoaded: {
+      try { root.indexedTracks = JSON.parse(text()).tracks || 0 } catch (e) {}
+    }
+  }
+
+  Process {
+    id: searchProc
+    stdout: SplitParser {
+      onRead: function(line) {
+        try { root._searchBuffer.push(JSON.parse(line)) } catch (e) {}
+      }
+    }
+    onExited: {
+      if (root._searchedQuery !== root.searchQuery) { root.search(root.searchQuery); return }
+      root.searching = false
+      root.searchResults = root._searchBuffer
+    }
+  }
+
+  // ------------------------------------------------------------- processes
+
+  property var _scanBuffer: []
+
+  Process {
+    id: scanProc
+    stdout: SplitParser {
+      onRead: function(line) {
+        var path = String(line || "")
+        if (path) root._scanBuffer.push(path)
+      }
+    }
+    onExited: function(code) {
+      root.scanning = false
+      root.tracks = root._scanBuffer
+      root._scanBuffer = []
+      root.meta = ({})
+      root._requestedMeta = ({})
+      root._pendingMeta = []
+      if (root._restoring) { root.finishRestore(); return }
+      if (root.tracks.length === 0) {
+        root.lastError = "No mp3 files found in this folder"
+        return
+      }
+      var start = root._startTrack ? root.tracks.indexOf(root._startTrack) : -1
+      root._startTrack = ""
+      if (root.shuffle && start >= 0) {
+        // The chosen track first, the rest of the album shuffled after it.
+        var rest = root.folderOrder().filter(function(i) { return i !== start })
+        root.order = [start].concat(root.shuffled(rest))
+      } else {
+        root.order = root.shuffle ? root.shuffled(root.folderOrder()) : root.folderOrder()
+      }
+      if (root._autoplayAfterScan) root.playAt(Math.max(0, root.order.indexOf(start)))
+      else { root.pos = 0; root.index = root.order[0]; root.requestNearbyMeta() }
+    }
+  }
+
+  Process {
+    id: infoProc
+    stdout: SplitParser {
+      onRead: function(line) { root.applyMeta(line) }
+    }
+    onExited: root.pumpMeta()
+  }
+
+  // ------------------------------------------------------------- spectrum
+
+  // Playback position interpolated between MediaPlayer's coarse updates.
+  function playbackMs() {
+    if (!playing) return _posValue
+    return _posValue + (Date.now() - _posStamp)
+  }
+
+  // (Re)start analysis at the current position. Frames already buffered are
+  // kept, so pausing and resuming within analysed audio costs nothing.
+  function startSpectrum() {
+    spectrumProc.running = false
+    if (!playing || index < 0) return
+    var frame = Math.floor(playbackMs() / 1000 * spectrumFps)
+    // Already have the next second buffered: resume from where it stops.
+    var from = frame
+    while (_frames[from] !== undefined && from < frame + spectrumFps) from++
+    spectrumProc.command = ["setpriv", "--pdeathsig", "TERM", "python3", "-I", binDir + "/spectrum",
+      tracks[index], String(from / spectrumFps), String(barCount), String(spectrumFps)]
+    spectrumProc.running = true
+  }
+
+  function resetSpectrum() {
+    spectrumProc.running = false
+    _frames = ({})
+  }
+
+  Process {
+    id: spectrumProc
+    stdout: SplitParser {
+      onRead: function(line) {
+        var parts = String(line || "").split(";")
+        if (parts.length < 2) return
+        var values = new Array(parts.length - 1)
+        for (var i = 1; i < parts.length; i++) values[i - 1] = (Number(parts[i]) || 0) / 100
+        // Plain object writes; nothing binds to _frames directly.
+        root._frames[Number(parts[0])] = values
+      }
+    }
+  }
+
+  // Seeking (or a restart via "previous") jumps away from the analysed audio.
+  Connections {
+    target: player
+    function onPositionChanged() {
+      var expected = root.playbackMs()
+      root._posValue = player.position
+      root._posStamp = Date.now()
+      if (Math.abs(player.position - expected) > 1500) root.startSpectrum()
+
+      // Start the next track early so the two overlap, timed from where the
+      // music ends rather than the file. Short tracks overlap for at most a
+      // third of their length. With no crossfade, a trimmed ending still
+      // moves on as soon as the music stops.
+      var end = root.musicEndMs()
+      var left = end - player.position
+      var overlap = Math.min(root.crossfadeMs, end / 3)
+      var trimmed = end < player.duration - 300
+      var due = overlap > 0 ? left <= overlap : (trimmed && left <= 0)
+      if (end > 0 && root.playing && due && root.autoNextPos() >= 0)
+        root.playAt(root.autoNextPos(), overlap > 0 ? Math.max(200, left) : 0)
+    }
+  }
+
+  onPlayingChanged: {
+    if (_settingsLoaded) saveTimer.restart()
+    _posValue = player.position
+    _posStamp = Date.now()
+    if (playing) startSpectrum()
+    else spectrumProc.running = false
+  }
+
+  Timer {
+    interval: Math.round(1000 / root.spectrumFps)
+    repeat: true
+    running: root.playing || root.levels.some(function(v) { return v > 0.001 })
+    onTriggered: {
+      var list = []
+      var frame = root.playing
+        ? root._frames[Math.floor((root.playbackMs() - root.outputLatencyMs) / 1000 * root.spectrumFps)]
+        : null
+      for (var i = 0; i < root.barCount; i++) {
+        // No data yet (just started, or paused): let bars fall to rest.
+        list.push(frame ? frame[i] : root.levels[i] * 0.8)
+      }
+      root.levels = list
+    }
+  }
+
+  // ------------------------------------------------------------- playback
+
+  // One player with its own output; `gain` scales the shared volume so a
+  // deck can fade without touching the user's volume setting.
+  component Deck: MediaPlayer {
+    id: deck
+    property real gain: 1
+    // Loudness levelling factor for the track on this deck.
+    property real level: 1
+    property string trackPath: ""
+
+    audioOutput: AudioOutput { volume: Math.min(1, root.volume * deck.level) * deck.gain }
+
+    // Eases to a new level so a correction mid-track isn't a jump.
+    function fadeLevel(to) {
+      levelAnim.stop()
+      levelAnim.to = to
+      levelAnim.start()
+    }
+
+    property NumberAnimation levelAnim: NumberAnimation {
+      target: deck
+      property: "level"
+      duration: 1500
+      easing.type: Easing.InOutQuad
+    }
+
+    function fadeTo(to, ms, curve) {
+      fadeAnim.stop()
+      fadeAnim.to = to
+      fadeAnim.duration = ms
+      fadeAnim.easing.type = curve
+      fadeAnim.start()
+    }
+
+    function halt() {
+      fadeAnim.stop()
+      stop()
+      gain = 1
+    }
+
+    onTrackPathChanged: levelAnim.stop()
+
+    property NumberAnimation fadeAnim: NumberAnimation {
+      target: deck
+      property: "gain"
+      onFinished: {
+        if (deck.gain > 0.001 || deck === root.player) return
+        deck.halt()
+        if (root._fadingDeck === deck) root._fadingDeck = null
+      }
+    }
+
+    onMediaStatusChanged: {
+      if (deck !== root.player) return
+      if (mediaStatus === MediaPlayer.BufferedMedia || mediaStatus === MediaPlayer.LoadedMedia) {
+        root._consecutiveErrors = 0
+        if (root._pendingSeekMs >= 0) { position = root._pendingSeekMs; root._pendingSeekMs = -1 }
+      }
+      // Only reached without a crossfade (turned off, or a seek past it).
+      if (mediaStatus === MediaPlayer.EndOfMedia) {
+        if (root.autoNextPos() >= 0) root.playAt(root.autoNextPos(), 0)
+        else stop()
+      }
+    }
+
+    onErrorOccurred: function(error, errorString) {
+      if (deck !== root.player) return
+      root._consecutiveErrors++
+      root.lastError = errorString || "Could not play track"
+      // A pulled USB stick fails every file; stop instead of racing through.
+      if (root._consecutiveErrors < 3 && root.nextPos() >= 0)
+        skipTimer.restart()
+    }
+  }
+
+  Deck { id: deckA }
+  Deck { id: deckB }
+
+  Timer {
+    id: skipTimer
+    interval: 400
+    onTriggered: root.next()
+  }
+}

@@ -1,0 +1,153 @@
+# USB MP3 Player for Omarchy
+
+A bar widget and player for the mp3s on a USB drive. Pick a folder (or search
+every drive) and it plays everything in it, recursively and in order, with
+artwork, the previous and upcoming tracks, crossfades, silence skipping,
+loudness levelling and a visualizer coloured by the album art.
+
+![USB MP3 Player](preview.png)
+
+## Install
+
+```bash
+omarchy plugin add https://github.com/Buddymoots/omarchy-usb-mp3-player.git --enable
+```
+
+It appears on the right of the bar (move it with `omarchy bar move io.github.buddymoots.usb-mp3-player --section left|center|right`).
+Click it, pick a folder on your drive (or search), and it starts playing.
+
+## Requirements
+
+`ffmpeg` (ffmpeg/ffprobe), `jq`, `python3` (standard library only),
+`qt6-multimedia`, and `setpriv`/`nice` (util-linux/coreutils) for the
+background helpers. No privileges are needed: everything runs as you, reads
+the drives mounted under `/run/media/$USER` (open the drive in the file
+manager once to mount it), and writes only to `~/.cache/usb-player` and
+`~/.local/state/usb-player`.
+
+Titles, artists and artwork come from the mp3 tags when present. Search works
+on folder and file names (fast on libraries of 200k+ tracks), so it suits
+libraries organised as `Artist - Album/NN. Artist - Title.mp3`.
+
+## Features
+
+- Bar widget: 󰎆 glyph, mini spectrum and the track title (scrolling when it is too long).
+  Left click opens the player, middle click plays/pauses, scroll skips tracks.
+- Popup: folder browser rooted at `/run/media/$USER`, artwork, title/artist/album,
+  a spectrum visualizer of the playing track, seek and volume, shuffle, repeat,
+  prev/play/stop/next, the previous track, and a scrollable "Up next" queue of
+  every remaining track (click any of them to jump to it).
+- Popup keys: Esc closes (in the search field it clears the search first),
+  Space or Enter plays/pauses, ←/→ previous/next, ↑/↓ volume, `s` shuffle,
+  `r` repeat, `/` or `f` search, Tab moves to the next bar panel.
+- Search: the 󰍉 button (or typing in the folder browser) searches every
+  mp3 on every mounted drive by artist, album or song, matching words in any
+  order and ignoring case, accents and punctuation. Results are albums
+  (`cd1/`, `cd2/` folders grouped) and tracks; ↑/↓ and Enter, or click. A
+  track plays its album starting from that track. The index of file paths
+  (`bin/index`, about 4 s for 200k tracks once the drive is cached) lives in
+  `~/.cache/usb-player/index.tsv` and is rebuilt when it is a day old or the
+  mounted drives change; `omarchy-shell usbplayer reindex` forces it.
+- Shuffle: turning it on keeps what has already played as history and shuffles
+  the rest; turning it off carries on in folder order from the current track.
+  It stays on for folders opened afterwards, and across restarts.
+- Repeat: click to cycle off → all (wraps from the last track in the play order
+  back to the first) → one (replays the current track; Next still skips).
+- Crossfade: the next track starts 5 s (by default) before the current one ends and the two
+  fade into each other (equal-power curve, so the level doesn't dip). Skipping
+  or picking a track uses a short 0.6 s fade instead of a hard cut. Set the
+  overlap (Off to 12 s) with the CROSSFADE slider in the popup or
+  `omarchy-shell usbplayer crossfade <seconds>`.
+- Skip silence: each track is measured once (`bin/analyse`: ffmpeg
+  silencedetect at -45 dBFS, cached in `~/.cache/usb-player/analysis`).
+  Playback starts where the music starts (lead-ins up to 10 s), and the
+  crossfade, or with crossfade off a straight cut, starts where the music
+  ends, not where the file does.
+- Level volume: the same pass measures loudness (EBU R128) and each track is
+  played at about -12 LUFS. Qt can't go above full volume, so quiet tracks are
+  only raised as far as the volume setting leaves room; loud ones are turned
+  down. The playing and next tracks are measured in the background (about 1 s
+  each), and a level that arrives mid-track eases in over 1.5 s.
+- Preferences (crossfade length, skip silence, level volume, browse folder)
+  live inline on the widget's entry in `~/.config/omarchy/shell.json`, like
+  every Omarchy setting, and are declared in the manifest schema so Omarchy's
+  settings can edit them:
+  `{"id": "io.github.buddymoots.usb-mp3-player", "crossfadeSec": 5, "skipSilence": true, "levelLoudness": true, "rootPath": ""}`.
+  The popup and the IPC commands write changes back there.
+- Playback state (volume, shuffle, repeat, and the folder, track, position
+  and shuffled order) is saved in `~/.local/state/usb-player/settings.json`
+  and restored on restart. A restart comes back paused at that spot; press
+  play to carry on. If the drive isn't mounted yet, the spot is kept and
+  tried again when the popup is opened.
+- Visualizer colours come from the artwork: the most vivid colour on the cover
+  sweeping into the most vivid one of a different hue, adjusted to stand out in
+  dark and light themes, blending over when the album changes. Covers without
+  real colour, or no artwork, use the theme accent.
+- Artwork: embedded ID3 picture, otherwise the best image in the track's folder,
+  matched case-insensitively (front/cover/folder, `*front*`, `Album (f).jpg`,
+  `AlbumArt_*_Large.jpg`, an image named after the album; back covers are never
+  used, disc and booklet scans only as a last resort). For `cd1/`, `cd2/` folders
+  the parent folder's front cover is used. Extracted art is cached in
+  `~/.cache/usb-player`.
+
+The visualizer analyses the mp3 itself (`bin/spectrum`: ffmpeg decode + FFT into
+32 log-spaced bands), running about a second ahead of playback and indexed by
+playback position, so it shows only this track and stays in sync across
+seeks and pauses.
+
+## Settings
+
+Set in Omarchy's settings for the widget, or inline on its entry in
+`~/.config/omarchy/shell.json`; the popup's controls write there too:
+
+| Key | Default | |
+|---|---|---|
+| `rootPath` | empty (`/run/media/$USER`) | where the folder browser starts |
+| `crossfadeSec` | `5` | overlap between tracks, 0 to 12 (0 = off) |
+| `skipSilence` | `true` | skip silence at the start and end of tracks |
+| `levelLoudness` | `true` | play tracks at about the same loudness |
+
+## Keybindings / scripting
+
+```bash
+omarchy-shell usbplayer toggle | next | previous | stop | shuffle
+omarchy-shell usbplayer repeat off | all | one | cycle
+omarchy-shell usbplayer crossfade 5
+omarchy-shell usbplayer skipSilence true|false
+omarchy-shell usbplayer levelLoudness true|false
+omarchy-shell usbplayer volume 60          # percent
+omarchy-shell usbplayer search "zz top"    # then: results, playResult 0
+omarchy-shell shell summon io.github.buddymoots.usb-mp3-player '{}'   # open the popup
+omarchy-shell shell hide io.github.buddymoots.usb-mp3-player           # close it
+omarchy-shell io.github.buddymoots.usb-mp3-player toggle | search "text"  # e.g. a key straight into search
+omarchy-shell usbplayer open "/run/media/$USER/Stick/Music"
+omarchy-shell usbplayer status
+```
+
+## Removal
+
+```bash
+omarchy plugin remove io.github.buddymoots.usb-mp3-player
+rm -rf ~/.local/state/usb-player ~/.cache/usb-player   # optional: playback state and cache
+```
+
+## Development
+
+The plugin is developed in place, as the Omarchy plugin guide describes:
+edit the files in `~/.config/omarchy/plugins/io.github.buddymoots.usb-mp3-player/`. The shell
+notices saved changes and reloads the plugin, but in practice it can keep the
+old QML (the bar widget did here), and the playback service is `keepLoaded`
+so it never reloads on its own. After changing QML, run
+`omarchy restart shell`; a restart comes back paused where you were.
+
+Checks:
+
+```bash
+omarchy plugin validate ~/.config/omarchy/plugins/io.github.buddymoots.usb-mp3-player
+qmllint -I "$OMARCHY_PATH/shell" BarWidget.qml Panel.qml Service.qml
+qs log -p "$OMARCHY_PATH/shell" --tail 100
+```
+
+## License
+
+MIT, see [LICENSE](LICENSE).

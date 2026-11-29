@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Usage: index <root> <index-file> [--if-stale]
+
+Lists every mp3 under <root> into <index-file>, one per line:
+"<normalised folder>\t<normalised file name>\t<path>". Normalised text is
+lower case, accents stripped and punctuation turned into spaces, so search
+can do plain substring matching. Written to a temporary file and renamed, so
+searches never see a half-built index.
+
+With --if-stale, does nothing when the index is less than a day old and was
+built from the same set of mounted drives. Prints "fresh" or "built <count>".
+"""
+import json
+import os
+import re
+import sys
+import time
+import unicodedata
+
+MAX_AGE = 24 * 3600
+NON_WORD = re.compile(r"[^0-9a-z]+")
+
+
+def normalise(text):
+    text = unicodedata.normalize("NFKD", text.lower())
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return NON_WORD.sub(" ", text).strip()
+
+
+def drives(root):
+    try:
+        return sorted(e.name for e in os.scandir(root) if e.is_dir())
+    except OSError:
+        return []
+
+
+def main():
+    root, out = sys.argv[1].rstrip("/") or "/", sys.argv[2]
+    meta_path = out + ".json"
+    mounted = drives(root)
+
+    if "--if-stale" in sys.argv[3:]:
+        try:
+            with open(meta_path) as f:
+                meta = json.load(f)
+            if (meta.get("root") == root and meta.get("drives") == mounted
+                    and time.time() - os.path.getmtime(out) < MAX_AGE):
+                print("fresh")
+                return
+        except (OSError, ValueError):
+            pass
+
+    count = 0
+    tmp = out + ".tmp"
+    with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
+        for top, dirs, files in os.walk(root, onerror=lambda e: None):
+            dirs.sort(key=str.lower)
+            mp3s = sorted((n for n in files if n.lower().endswith(".mp3")), key=str.lower)
+            if not mp3s:
+                continue
+            folder = normalise(os.path.relpath(top, root))
+            for name in mp3s:
+                f.write("%s\t%s\t%s\n" % (folder, normalise(name[:-4]), os.path.join(top, name)))
+                count += 1
+    os.replace(tmp, out)
+    with open(meta_path, "w") as f:
+        json.dump({"root": root, "drives": mounted, "tracks": count, "built": int(time.time())}, f)
+    print("built %d" % count)
+
+
+if __name__ == "__main__":
+    main()

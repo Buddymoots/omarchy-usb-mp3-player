@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Usage: track-info <cache-dir> <file>...
+# Prints one JSON object per file: {path,title,artist,album,art}.
+# Embedded cover art is extracted once into <cache-dir>; otherwise the best
+# image in the folder (front.jpg, "Album (f).jpg", AlbumArt_*_Large.jpg, ...)
+# or, for cd1/ cd2/ folders, a front cover in the parent folder is used.
+set -u
+shopt -s nullglob nocaseglob nocasematch
+cache="$1"; shift
+mkdir -p "$cache"
+
+# Prints the best cover image in directory $1 (album name $2 may be empty).
+# Lower score wins; back covers are never picked, disc images and booklet
+# scans only when there is nothing else. With $3 = strict, only clear
+# front-cover names count (used for the parent of cd1/, cd2/ folders).
+folder_art() {
+  local dir=$1 album=$2 strict=${3:-} best="" best_score=99 img name score
+  for img in "$dir"/*.{jpg,jpeg,png,bmp,gif,webp}; do
+    name=${img##*/}; name=${name%.*}
+    case $name in
+      *rear*) continue ;;
+      *inlay*|*inside*|*tray*|*booklet*|*label*) score=8 ;;
+      cover|front|folder|albumart*large|albumartlarge) score=1 ;;
+      *front*|*cover*|*\(f\)|*\[f\]) score=2 ;;
+      *back*|*\(b\)|*\[b\]) continue ;;
+      albumart*small|albumartsmall|*thumb*) score=6 ;;
+      cd|cd[0-9]|cd\ [0-9]|disc|disc[0-9]|disk|disk[0-9]|*cd|*disc|*\(cd*\)|*\[cd*\]) score=7 ;;
+      *) if [[ -n $album && $name == "$album" ]]; then score=3
+         elif [[ $name == "${dir##*/}" ]]; then score=3
+         else score=5; fi ;;
+    esac
+    [[ -n $strict && $score -gt 3 ]] && continue
+    (( score < best_score )) && { best=$img; best_score=$score; }
+  done
+  printf '%s' "$best"
+}
+
+for file in "$@"; do
+  tags=$(ffprobe -v quiet -print_format json -show_entries format_tags=title,artist,album -- "$file" 2>/dev/null)
+  [[ -n $tags ]] || tags='{}'
+
+  key=$(printf '%s' "$file" | md5sum | cut -d' ' -f1)
+  art="$cache/$key.jpg"
+  if [[ ! -s $art && ! -e $cache/$key.none ]]; then
+    if ! ffmpeg -nostdin -v quiet -y -i "$file" -an -map 0:v:0 -frames:v 1 -vf "scale='min(600,iw)':-2" "$art" 2>/dev/null || [[ ! -s $art ]]; then
+      rm -f "$art"
+      touch "$cache/$key.none"
+    fi
+  fi
+  if [[ ! -s $art ]]; then
+    dir=$(dirname -- "$file")
+    album=$(jq -r '.format.tags // {} | with_entries(.key |= ascii_downcase) | .album // ""' <<<"$tags")
+    art=$(folder_art "$dir" "$album")
+    [[ -n $art ]] || art=$(folder_art "$(dirname -- "$dir")" "$album" strict)
+  fi
+
+  jq -cn --arg path "$file" --arg art "$art" --argjson probe "$tags" '
+    ($probe.format.tags // {}) as $t
+    | ($t | with_entries(.key |= ascii_downcase)) as $l
+    | { path: $path, art: $art,
+        title: ($l.title // ""), artist: ($l.artist // ""), album: ($l.album // "") }'
+done

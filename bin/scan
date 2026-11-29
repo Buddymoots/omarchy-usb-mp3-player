@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Usage: scan <folder>
+# Lists every mp3 under <folder>, recursively, in natural (version) order.
+set -u
+find -L "$1" -type f -iname '*.mp3' -not -name '._*' 2>/dev/null | sort -V

@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Usage: analyse <cache-dir> <file>...
+
+Measures where the music in each mp3 really starts and ends and how loud it
+is, in one ffmpeg pass (silencedetect + EBU R128). Prints one JSON object per
+file:
+
+  {"path", "durationMs", "startMs", "endMs", "lufs"}
+
+startMs/endMs skip leading/trailing silence (below -45 dBFS for 0.3 s or
+more); lufs is the integrated loudness, or null for a silent file. Results
+are cached in <cache-dir>/analysis, keyed by path, size and mtime.
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+
+THRESHOLD = "-45dB"
+MIN_SILENCE = 0.3
+MAX_LEAD_SKIP = 10.0   # longer lead-ins are left alone (deliberate pre-gaps)
+
+DURATION = re.compile(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)")
+SIL_START = re.compile(r"silence_start: (-?\d+(?:\.\d+)?)")
+SIL_END = re.compile(r"silence_end: (-?\d+(?:\.\d+)?)")
+LUFS = re.compile(r"^\s*I:\s+(-?\d+(?:\.\d+)?) LUFS", re.M)
+
+
+def analyse(path):
+    proc = subprocess.run(
+        ["ffmpeg", "-nostdin", "-hide_banner", "-i", path, "-vn",
+         "-af", "silencedetect=n=%s:d=%s,ebur128=framelog=quiet" % (THRESHOLD, MIN_SILENCE),
+         "-f", "null", "-"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace")
+    log = proc.stderr
+
+    m = DURATION.search(log)
+    duration = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else 0.0
+
+    # Pair silence starts with their ends; a trailing silence has no end
+    # (or one at the very end of the file).
+    silences = []
+    for line in log.splitlines():
+        s = SIL_START.search(line)
+        if s:
+            silences.append([max(0.0, float(s.group(1))), None])
+        e = SIL_END.search(line)
+        if e and silences:
+            silences[-1][1] = float(e.group(1))
+
+    start, end = 0.0, duration
+    if silences and silences[0][0] <= 0.05 and silences[0][1] is not None:
+        if silences[0][1] <= MAX_LEAD_SKIP:
+            start = silences[0][1]
+    if silences:
+        last_start, last_end = silences[-1]
+        if last_start > start and (last_end is None or last_end >= duration - 0.1):
+            end = last_start
+    if end - start < 5.0:   # nearly all silence: don't trim anything
+        start, end = 0.0, duration
+
+    l = LUFS.findall(log)
+    lufs = float(l[-1]) if l and float(l[-1]) > -70 else None
+    return {"path": path, "durationMs": round(duration * 1000), "startMs": round(start * 1000),
+            "endMs": round(end * 1000), "lufs": lufs}
+
+
+def main():
+    cache = os.path.join(sys.argv[1], "analysis")
+    os.makedirs(cache, exist_ok=True)
+    for path in sys.argv[2:]:
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if not os.path.isfile(path):
+            continue
+        key = hashlib.md5(("%s|%d|%d" % (path, st.st_size, st.st_mtime)).encode("utf-8", "surrogateescape")).hexdigest()
+        cached = os.path.join(cache, key + ".json")
+        try:
+            with open(cached) as f:
+                result = json.load(f)
+        except (OSError, ValueError):
+            result = analyse(path)
+            if result["durationMs"] <= 0:   # unreadable (e.g. drive pulled): don't cache
+                print(json.dumps(result), flush=True)
+                continue
+            tmp = cached + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(result, f)
+            os.replace(tmp, cached)
+        result["path"] = path
+        print(json.dumps(result), flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BrokenPipeError:
+        pass

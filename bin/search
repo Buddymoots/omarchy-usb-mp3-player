@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Usage: search <index-file> <query> [albums] [tracks]
+
+Searches an index written by bin/index. Every word of the query must appear
+somewhere in the track's folder path or file name (case, accents and
+punctuation ignored). Prints JSON lines, albums first:
+
+  {"kind":"album","path":...,"name":...,"where":...,"tracks":N}
+  {"kind":"track","path":...,"name":...,"album":...,"albumPath":...}
+
+An album is a folder of mp3s; cd1/, disc 2/ ... folders count as part of
+the album folder above them. Albums match when the query is all in their
+path; tracks need at least one query word in the file name itself.
+"""
+import json
+import os
+import re
+import sys
+import unicodedata
+
+NON_WORD = re.compile(r"[^0-9a-z]+")
+DISC = re.compile(r"^(cd|disc|disk)\s*\d+$", re.I)
+TRACK_NO = re.compile(r"^\d{1,3}\s*[-.)_ ]\s*")
+
+
+def normalise(text):
+    text = unicodedata.normalize("NFKD", text.lower())
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return NON_WORD.sub(" ", text).strip()
+
+
+def album_of(path):
+    folder = os.path.dirname(path)
+    if DISC.match(os.path.basename(folder)):
+        folder = os.path.dirname(folder)
+    return folder
+
+
+def word_score(text, words):
+    # Whole words beat word starts beat anywhere-in-a-word.
+    padded = " " + text + " "
+    score = 0
+    for w in words:
+        if (" " + w + " ") in padded:
+            score += 3
+        elif (" " + w) in padded:
+            score += 2
+        else:
+            score += 1
+    return score
+
+
+def main():
+    index, query = sys.argv[1], sys.argv[2]
+    max_albums = int(sys.argv[3]) if len(sys.argv) > 3 else 25
+    max_tracks = int(sys.argv[4]) if len(sys.argv) > 4 else 40
+    words = normalise(query).split()
+    if not words:
+        return
+
+    albums = {}   # album path -> [score, track count]
+    tracks = []
+    rarest = max(words, key=len)   # longest word filters out the most lines
+    with open(index, encoding="utf-8", errors="surrogateescape") as f:
+        for line in f:
+            if rarest not in line:     # cheap prefilter on the raw line
+                continue
+            folder, name, path = line.rstrip("\n").split("\t", 2)
+            if not all(w in folder or w in name for w in words):
+                continue
+            if all(w in folder for w in words):
+                key = album_of(path)
+                entry = albums.get(key)
+                if entry is None:
+                    albums[key] = [word_score(normalise(os.path.basename(key)), words), 1]
+                else:
+                    entry[1] += 1
+            if any(w in name for w in words):
+                tracks.append((word_score(name + " " + folder, words), path))
+
+    out = sys.stdout
+    ranked = sorted(albums.items(), key=lambda kv: (-kv[1][0], kv[0].lower()))
+    for path, (score, count) in ranked[:max_albums]:
+        out.write(json.dumps({
+            "kind": "album", "path": path, "name": os.path.basename(path),
+            "where": os.path.basename(os.path.dirname(path)), "tracks": count}) + "\n")
+    tracks.sort(key=lambda t: (-t[0], t[1].lower()))
+    for score, path in tracks[:max_tracks]:
+        album = album_of(path)
+        name = TRACK_NO.sub("", os.path.basename(path)[:-4])
+        out.write(json.dumps({
+            "kind": "track", "path": path, "name": name,
+            "album": os.path.basename(album), "albumPath": album}) + "\n")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BrokenPipeError:
+        pass
