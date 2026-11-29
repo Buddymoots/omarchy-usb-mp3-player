@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "Simeon Lloyd",
   "license": "MIT",
-  "description": "Plays the mp3s on a USB drive: folder or drive-wide search, crossfades, silence skipping, loudness levelling, artwork-coloured visualizer",
+  "description": "Plays the mp3s in any folder (USB drives, external disks, ~/Music): search, crossfades, silence skipping, loudness levelling, artwork-coloured visualizer",
   "kinds": [
     "service",
     "bar-widget"
@@ -17,7 +17,7 @@
   },
   "barWidget": {
     "displayName": "USB MP3 Player",
-    "description": "mp3 player for USB drives with artwork, search and a visualizer",
+    "description": "mp3 player for any folder or USB drive, with artwork, search and a visualizer",
     "category": "Media",
     "allowMultiple": false,
     "defaultSection": "right",
@@ -33,7 +33,7 @@
         "type": "path",
         "label": "Browse folder",
         "defaultValue": "",
-        "description": "Where the folder browser starts. Empty means your USB drives (/run/media/$USER)."
+        "description": "Where the folder browser starts and what search covers. Any folder, e.g. ~/Music. Empty means your USB drives (/run/media/$USER)."
       },
       {
         "key": "crossfadeSec",

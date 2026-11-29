@@ -1,9 +1,15 @@
 # USB MP3 Player for Omarchy
 
-A bar widget and player for the mp3s on a USB drive. Pick a folder (or search
-every drive) and it plays everything in it, recursively and in order, with
-artwork, the previous and upcoming tracks, crossfades, silence skipping,
-loudness levelling and a visualizer coloured by the album art.
+A bar widget and player for mp3s anywhere on your system: a USB drive, an
+external disk, `~/Music` or any other folder. Pick a folder (or search) and it
+plays everything in it, recursively and in order, with artwork, the previous
+and upcoming tracks, crossfades, silence skipping, loudness levelling and a
+visualizer coloured by the album art.
+
+It starts out browsing your USB drives, since that's where it began, but
+it isn't limited to them: the folder browser goes anywhere on the file system,
+and setting `rootPath` (see [Settings](#settings)) makes any folder the
+starting point and the scope of search.
 
 ![USB MP3 Player](preview.png)
 
@@ -14,16 +20,19 @@ omarchy plugin add https://github.com/Buddymoots/omarchy-usb-mp3-player.git --en
 ```
 
 It appears on the right of the bar (move it with `omarchy bar move io.github.buddymoots.usb-mp3-player --section left|center|right`).
-Click it, pick a folder on your drive (or search), and it starts playing.
+Click it, pick a folder (or search), and it starts playing. To start from your
+own music folder instead of your USB drives, set **Browse folder** in Omarchy's
+settings for the widget (or `"rootPath": "/home/you/Music"` on its
+`shell.json` entry).
 
 ## Requirements
 
 `ffmpeg` (ffmpeg/ffprobe), `jq`, `python3` (standard library only),
 `qt6-multimedia`, and `setpriv`/`nice` (util-linux/coreutils) for the
 background helpers. No privileges are needed: everything runs as you, reads
-the drives mounted under `/run/media/$USER` (open the drive in the file
-manager once to mount it), and writes only to `~/.cache/usb-player` and
-`~/.local/state/usb-player`.
+only the folders you browse or search (by default the drives mounted under
+`/run/media/$USER`; open a USB drive in the file manager once to mount it),
+and writes only to `~/.cache/usb-player` and `~/.local/state/usb-player`.
 
 Titles, artists and artwork come from the mp3 tags when present. Search works
 on folder and file names (fast on libraries of 200k+ tracks), so it suits
@@ -33,7 +42,8 @@ libraries organised as `Artist - Album/NN. Artist - Title.mp3`.
 
 - Bar widget: 󰎆 glyph, mini spectrum and the track title (scrolling when it is too long).
   Left click opens the player, middle click plays/pauses, scroll skips tracks.
-- Popup: folder browser rooted at `/run/media/$USER`, artwork, title/artist/album,
+- Popup: folder browser (starting at `rootPath`, your USB drives by default, with
+  Up going anywhere on the file system), artwork, title/artist/album,
   a spectrum visualizer of the playing track, seek and volume, shuffle, repeat,
   prev/play/stop/next, the previous track, and a scrollable "Up next" queue of
   every remaining track (click any of them to jump to it).
@@ -41,13 +51,15 @@ libraries organised as `Artist - Album/NN. Artist - Title.mp3`.
   Space or Enter plays/pauses, ←/→ previous/next, ↑/↓ volume, `s` shuffle,
   `r` repeat, `/` or `f` search, Tab moves to the next bar panel.
 - Search: the 󰍉 button (or typing in the folder browser) searches every
-  mp3 on every mounted drive by artist, album or song, matching words in any
+  mp3 under `rootPath` (by default every mounted USB drive; set it to `~` or
+  `~/Music` to search local music) by artist, album or song, matching words in any
   order and ignoring case, accents and punctuation. Results are albums
   (`cd1/`, `cd2/` folders grouped) and tracks; ↑/↓ and Enter, or click. A
   track plays its album starting from that track. The index of file paths
   (`bin/index`, about 4 s for 200k tracks once the drive is cached) lives in
   `~/.cache/usb-player/index.tsv` and is rebuilt when it is a day old or the
-  mounted drives change; `omarchy-shell usbplayer reindex` forces it.
+  folders directly under `rootPath` change (e.g. a drive is plugged in);
+  `omarchy-shell usbplayer reindex` forces it.
 - Shuffle: turning it on keeps what has already played as history and shuffles
   the rest; turning it off carries on in folder order from the current track.
   It stays on for folders opened afterwards, and across restarts.
@@ -77,7 +89,7 @@ libraries organised as `Artist - Album/NN. Artist - Title.mp3`.
 - Playback state (volume, shuffle, repeat, and the folder, track, position
   and shuffled order) is saved in `~/.local/state/usb-player/settings.json`
   and restored on restart. A restart comes back paused at that spot; press
-  play to carry on. If the drive isn't mounted yet, the spot is kept and
+  play to carry on. If the folder isn't there yet (a drive not mounted), the spot is kept and
   tried again when the popup is opened.
 - Visualizer colours come from the artwork: the most vivid colour on the cover
   sweeping into the most vivid one of a different hue, adjusted to stand out in
@@ -102,7 +114,7 @@ Set in Omarchy's settings for the widget, or inline on its entry in
 
 | Key | Default | |
 |---|---|---|
-| `rootPath` | empty (`/run/media/$USER`) | where the folder browser starts |
+| `rootPath` | empty (`/run/media/$USER`) | where the folder browser starts and what search covers; any folder, e.g. `/home/you/Music` |
 | `crossfadeSec` | `5` | overlap between tracks, 0 to 12 (0 = off) |
 | `skipSilence` | `true` | skip silence at the start and end of tracks |
 | `levelLoudness` | `true` | play tracks at about the same loudness |
@@ -120,7 +132,7 @@ omarchy-shell usbplayer search "zz top"    # then: results, playResult 0
 omarchy-shell shell summon io.github.buddymoots.usb-mp3-player '{}'   # open the popup
 omarchy-shell shell hide io.github.buddymoots.usb-mp3-player           # close it
 omarchy-shell io.github.buddymoots.usb-mp3-player toggle | search "text"  # e.g. a key straight into search
-omarchy-shell usbplayer open "/run/media/$USER/Stick/Music"
+omarchy-shell usbplayer open "$HOME/Music/Some Album"   # any folder
 omarchy-shell usbplayer status
 ```
 

@@ -15,7 +15,12 @@ BarWidget {
   readonly property bool hasTracks: svc ? svc.hasTracks : false
   readonly property var levels: svc ? svc.levels : []
 
-  readonly property string browseRoot: setting("rootPath", "") || (svc ? svc.defaultRoot : "/run/media")
+  // Any folder; a leading ~ means the home folder, as people write it by hand.
+  readonly property string browseRoot: {
+    var p = String(setting("rootPath", "") || "").trim()
+    if (p === "~" || p.indexOf("~/") === 0) p = Quickshell.env("HOME") + p.substring(1)
+    return p.replace(/(.)\/+$/, "$1") || (svc ? svc.defaultRoot : "/run/media")
+  }
   readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
   readonly property color accent: Commons.Color.accent
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
