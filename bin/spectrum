@@ -2,8 +2,10 @@
 """Usage: spectrum <file> <start-seconds> <bars> <fps>
 
 Decodes <file> from <start-seconds> with ffmpeg and prints one line per video
-frame: "<frame>;<v1>;...;<vN>", where <frame> is round(time * fps) from the
-start of the track and each value is 0-100 for a log-spaced frequency band.
+frame: "<frame>;<v1>;...;<vN>|<w1>,...,<wM>", where <frame> is round(time * fps)
+from the start of the track, each v is 0-100 for a log-spaced frequency band,
+and the w are -100..100: a short slice of the waveform itself (for the
+oscilloscope), starting at a rising zero crossing so it holds still.
 Output runs about a second ahead of real time, so the player can show the
 frame matching its playback position.
 """
@@ -17,6 +19,8 @@ RATE = 22050
 SIZE = 1024           # FFT window
 LO_HZ, HI_HZ = 45.0, 11000.0
 LEAD = 1.0            # seconds of analysis to keep ahead of playback
+WAVE_SPAN = 512       # samples in the oscilloscope slice (~23 ms)
+WAVE_POINTS = 128     # points it is reduced to
 
 
 def main():
@@ -74,6 +78,8 @@ def main():
     frame = int(round(start * fps))
     smooth = [0.0] * bars
     gain = 1e-3           # running peak for auto-gain
+    wave_gain = 1e-3      # the same for the waveform
+    step = WAVE_SPAN // WAVE_POINTS
     began = time.monotonic()
     emitted = 0
     out = sys.stdout
@@ -99,11 +105,25 @@ def main():
             smooth[i] = v if v > smooth[i] else smooth[i] * 0.72 + v * 0.28
             values.append(str(int(smooth[i] * 100)))
 
+        # Oscilloscope: trigger on a rising zero crossing near the end of
+        # the window, like a scope, so the trace doesn't jitter about.
+        start_at = SIZE - WAVE_SPAN
+        for i in range(SIZE - WAVE_SPAN, SIZE - WAVE_SPAN - 384, -1):
+            if buf[i - 1] < 0.0 <= buf[i]:
+                start_at = i
+                break
+        seg = buf[start_at:start_at + WAVE_SPAN]
+        wave_gain = max(max(abs(x) for x in seg), wave_gain * 0.99, 1e-3)
+        wave = []
+        for i in range(0, WAVE_SPAN, step):
+            avg = sum(seg[i:i + step]) / step
+            wave.append(str(int(max(-1.0, min(1.0, avg / wave_gain)) * 100)))
+
         ahead = emitted / fps - (time.monotonic() - began)
         if ahead > LEAD:
             time.sleep(ahead - LEAD)
 
-        out.write("%d;%s\n" % (frame, ";".join(values)))
+        out.write("%d;%s|%s\n" % (frame, ";".join(values), ",".join(wave)))
         out.flush()
         frame += 1
         emitted += 1

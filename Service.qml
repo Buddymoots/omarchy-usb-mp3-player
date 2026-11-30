@@ -52,7 +52,10 @@ Item {
   readonly property int spectrumFps: 30
   readonly property int outputLatencyMs: 60
   property var levels: emptyLevels()
+  // The waveform slice for the oscilloscope, -1..1, alongside the levels.
+  property var wave: []
   property var _frames: ({})
+  property var _waves: ({})
   property real _posValue: 0
   property real _posStamp: 0
 
@@ -70,12 +73,12 @@ Item {
   // volume, so quiet tracks are only raised as far as the volume leaves room.
   property bool levelLoudness: true
   readonly property real targetLufs: -12
-  // bars, matrix (LED dot matrix), dots (a rotating ring of dots), helix (a
+  // bars, scope (a single-line oscilloscope of the waveform), matrix (LED dot matrix), dots (a rotating ring of dots), helix (a
   // twisting double helix of dots), stars (a starfield), cloud (a point-cloud
   // terrain) or vector (a 3D wireframe terrain of the spectrum over time).
   // A preference, like the ones above.
   property string visualizerStyle: "bars"
-  readonly property var visualizerStyles: ["bars", "matrix", "dots", "helix", "stars", "cloud", "vector"]
+  readonly property var visualizerStyles: ["bars", "scope", "matrix", "dots", "helix", "stars", "cloud", "vector"]
   readonly property int maxCrossfadeMs: 12000
   readonly property int skipFadeMs: 600
 
@@ -468,7 +471,7 @@ Item {
     meta = next
   }
 
-  // omarchy-shell usbplayer <toggle|next|previous|stop|eject|visualizer <bars|matrix|dots|helix|stars|cloud|vector|cycle>|shuffle|crossfade <s>|volume <0-100>|search <q>|results|playResult <n>|reindex|repeat <off|all|one|cycle>|open <dir>|status>
+  // omarchy-shell usbplayer <toggle|next|previous|stop|eject|visualizer <bars|scope|matrix|dots|helix|stars|cloud|vector|cycle>|shuffle|crossfade <s>|volume <0-100>|search <q>|results|playResult <n>|reindex|repeat <off|all|one|cycle>|open <dir>|status>
   // so playback can be bound to keys in ~/.config/hypr/bindings.lua.
   IpcHandler {
     target: "usbplayer"
@@ -477,7 +480,7 @@ Item {
     function previous(): void { root.previous() }
     function stop(): void { root.stop() }
     function eject(): void { root.eject() }
-    // bars | matrix | dots | helix | stars | cloud | vector | cycle
+    // bars | scope | matrix | dots | helix | stars | cloud | vector | cycle
     function visualizer(style: string): void {
       var all = root.visualizerStyles
       root.editPreference("visualizerStyle", style === "cycle"
@@ -879,18 +882,26 @@ Item {
   function resetSpectrum() {
     spectrumProc.running = false
     _frames = ({})
+    _waves = ({})
   }
 
   Process {
     id: spectrumProc
     stdout: SplitParser {
       onRead: function(line) {
-        var parts = String(line || "").split(";")
+        var halves = String(line || "").split("|")
+        var parts = halves[0].split(";")
         if (parts.length < 2) return
         var values = new Array(parts.length - 1)
         for (var i = 1; i < parts.length; i++) values[i - 1] = (Number(parts[i]) || 0) / 100
-        // Plain object writes; nothing binds to _frames directly.
-        root._frames[Number(parts[0])] = values
+        var frame = Number(parts[0])
+        // Plain object writes; nothing binds to _frames/_waves directly.
+        root._frames[frame] = values
+        if (halves.length > 1) {
+          var w = halves[1].split(",")
+          for (var k = 0; k < w.length; k++) w[k] = (Number(w[k]) || 0) / 100
+          root._waves[frame] = w
+        }
       }
     }
   }
@@ -932,14 +943,16 @@ Item {
     running: root.playing || root.levels.some(function(v) { return v > 0.001 })
     onTriggered: {
       var list = []
-      var frame = root.playing
-        ? root._frames[Math.floor((root.playbackMs() - root.outputLatencyMs) / 1000 * root.spectrumFps)]
-        : null
+      var at = Math.floor((root.playbackMs() - root.outputLatencyMs) / 1000 * root.spectrumFps)
+      var frame = root.playing ? root._frames[at] : null
       for (var i = 0; i < root.barCount; i++) {
         // No data yet (just started, or paused): let bars fall to rest.
         list.push(frame ? frame[i] : root.levels[i] * 0.8)
       }
       root.levels = list
+      var w = root.playing ? root._waves[at] : null
+      // No slice: the trace relaxes back to a flat line.
+      root.wave = w ? w : root.wave.map(function(v) { return v * 0.7 })
     }
   }
 

@@ -66,6 +66,7 @@
         "label": "Visualizer",
         "options": [
           "bars",
+          "scope",
           "matrix",
           "dots",
           "helix",
@@ -74,7 +75,7 @@
           "vector"
         ],
         "defaultValue": "bars",
-        "description": "bars, matrix (LED dot matrix), dots (a rotating ring of dots), helix (a twisting double helix of dots), stars (a starfield), cloud (a point-cloud terrain) or vector (a 3D wireframe terrain). Click the visualizer to cycle."
+        "description": "bars, scope (a single-line oscilloscope), matrix (LED dot matrix), dots (a rotating ring of dots), helix (a twisting double helix of dots), stars (a starfield), cloud (a point-cloud terrain) or vector (a 3D wireframe terrain). Click the visualizer to cycle."
       }
     ]
   }

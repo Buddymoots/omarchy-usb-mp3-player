@@ -633,6 +633,7 @@ Panel {
             width: parent.width
             height: Style.space(84)
             levels: root.levels
+            wave: root.svc ? root.svc.wave : []
             style: root.svc ? root.svc.visualizerStyle : "bars"
             playing: root.playing
             active: root.opened

@@ -3,6 +3,7 @@ import qs.Commons
 
 // The popup's visualizer: bars, or one of two 3D scenes drawn on a Canvas
 // from the same spectrum, coloured with the artwork palette.
+//   scope  a single-line oscilloscope of the waveform itself, glowing
 //   matrix an LED dot-matrix display with peak dots that hang, then fall
 //   dots   a ring of dots seen from just above, turning (faster with bass)
 //   helix  two strands of dots twisting round a horizontal axis, swelling
@@ -15,6 +16,7 @@ Item {
   id: viz
 
   property var levels: []
+  property var wave: []                // oscilloscope slice, -1..1
   property string style: "bars"
   property bool playing: false
   property bool active: true           // false while the popup is closed
@@ -143,6 +145,7 @@ Item {
       var ctx = getContext("2d")
       ctx.reset()
       if (style === "dots") paintDots(ctx)
+      else if (style === "scope") paintScope(ctx)
       else if (style === "helix") paintHelix(ctx)
       else if (style === "matrix") paintMatrix(ctx)
       else if (style === "stars") paintStars(ctx)
@@ -341,6 +344,45 @@ Item {
           ctx.fillRect(p[0] - size / 2, p[1] - size / 2, size, size)
         }
       }
+    }
+
+    // A single-line oscilloscope: the waveform slice across the width,
+    // drawn twice (wide and faint, then a thin bright core) for a phosphor
+    // glow, coloured across with the artwork palette.
+    function paintScope(ctx) {
+      var w = viz.wave || []
+      var W = width, H = height, mid = H / 2
+      var amp = H * 0.42
+      var cols = palette(8)
+      var grad = ctx.createLinearGradient(0, 0, W, 0)
+      for (var c = 0; c < cols.length; c++) grad.addColorStop(c / (cols.length - 1), rgba(cols[c], 1))
+      // Faint centre line, like a graticule.
+      ctx.fillStyle = rgba(cols[3], 0.08)
+      ctx.fillRect(0, Math.round(mid), W, 1)
+      ctx.beginPath()
+      if (w.length < 2) {
+        ctx.moveTo(0, mid)
+        ctx.lineTo(W, mid)
+      } else {
+        for (var i = 0; i < w.length; i++) {
+          var x = i / (w.length - 1) * W
+          var y = mid - Math.max(-1, Math.min(1, w[i])) * amp
+          if (i === 0) ctx.moveTo(x, y)
+          else ctx.lineTo(x, y)
+        }
+      }
+      ctx.lineJoin = "round"
+      ctx.lineCap = "round"
+      ctx.strokeStyle = grad
+      // A wider faint pass under a bright core reads as glow; a third, wider
+      // pass looked only slightly softer and cost a quarter more CPU.
+      var passes = [[3.2, 0.24], [1.4, 1]]
+      for (var p = 0; p < passes.length; p++) {
+        ctx.lineWidth = passes[p][0]
+        ctx.globalAlpha = passes[p][1]
+        ctx.stroke()
+      }
+      ctx.globalAlpha = 1
     }
 
     // LED dot matrix: a column of round dots per band lighting from the

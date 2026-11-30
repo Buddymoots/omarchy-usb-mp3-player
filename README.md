@@ -105,6 +105,9 @@ libraries organised as `Artist - Album/NN. Artist - Title.mp3`.
   tried again when the popup is opened.
 - Visualizer styles (click the visualizer to cycle, or set `visualizerStyle`):
   - **bars**: bars with a faded reflection.
+  - **scope**: a single-line oscilloscope of the waveform itself (a ~23 ms
+    slice from `bin/spectrum`, triggered on a rising zero crossing so it holds
+    still, auto-gained), drawn as a glowing line in the artwork colours.
   - **matrix**: an LED dot-matrix display; columns of round dots light from
     the bottom, with a peak dot per column that hangs, then falls.
   - **dots**: a ring of ~500 dots seen from just above, turning faster with
@@ -131,7 +134,7 @@ libraries organised as `Artist - Album/NN. Artist - Title.mp3`.
   `~/.cache/usb-player`.
 
 The visualizer analyses the mp3 itself (`bin/spectrum`: ffmpeg decode + FFT into
-32 log-spaced bands), running about a second ahead of playback and indexed by
+32 log-spaced bands, plus a short waveform slice for the oscilloscope), running about a second ahead of playback and indexed by
 playback position, so it shows only this track and stays in sync across
 seeks and pauses.
 
@@ -146,13 +149,13 @@ Set in Omarchy's settings for the widget, or inline on its entry in
 | `crossfadeSec` | `5` | overlap between tracks, 0 to 12 (0 = off) |
 | `skipSilence` | `true` | skip silence at the start and end of tracks |
 | `levelLoudness` | `true` | play tracks at about the same loudness |
-| `visualizerStyle` | `bars` | `bars`, `matrix`, `dots`, `helix`, `stars`, `cloud` or `vector` |
+| `visualizerStyle` | `bars` | `bars`, `scope`, `matrix`, `dots`, `helix`, `stars`, `cloud` or `vector` |
 
 ## Keybindings / scripting
 
 ```bash
 omarchy-shell usbplayer toggle | next | previous | stop | eject | shuffle
-omarchy-shell usbplayer visualizer bars | matrix | dots | helix | stars | cloud | vector | cycle
+omarchy-shell usbplayer visualizer bars | scope | matrix | dots | helix | stars | cloud | vector | cycle
 omarchy-shell usbplayer repeat off | all | one | cycle
 omarchy-shell usbplayer crossfade 5
 omarchy-shell usbplayer skipSilence true|false
