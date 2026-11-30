@@ -77,6 +77,7 @@ BarWidget {
   readonly property var prefCrossfadeSec: setting("crossfadeSec", undefined)
   readonly property var prefSkipSilence: setting("skipSilence", undefined)
   readonly property var prefLevelLoudness: setting("levelLoudness", undefined)
+  readonly property var prefVisualizerStyle: setting("visualizerStyle", undefined)
 
   //      After a plugin reload Omarchy rebuilds this widget from the bar
   //      layout as it was when the bar was last rebuilt, so settings changed
@@ -93,6 +94,8 @@ BarWidget {
       svc.setCrossfade(Math.max(0, Math.min(12, Math.round(Number(prefCrossfadeSec) || 0))) * 1000)
     if (prefSkipSilence !== undefined) svc.skipSilence = prefSkipSilence === true || prefSkipSilence === "true"
     if (prefLevelLoudness !== undefined) svc.levelLoudness = prefLevelLoudness === true || prefLevelLoudness === "true"
+    if (prefVisualizerStyle !== undefined && svc.visualizerStyles.indexOf(prefVisualizerStyle) >= 0)
+      svc.visualizerStyle = prefVisualizerStyle
     if (_settled) svc.preferencesApplied = true
   }
 
@@ -160,6 +163,7 @@ BarWidget {
   onPrefCrossfadeSecChanged: applyPreferences()
   onPrefSkipSilenceChanged: applyPreferences()
   onPrefLevelLoudnessChanged: applyPreferences()
+  onPrefVisualizerStyleChanged: applyPreferences()
   onSvcChanged: {
     applyPreferences()
     if (svc && svc.legacyPreferences) migrateTimer.restart()

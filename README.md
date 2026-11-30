@@ -103,6 +103,13 @@ libraries organised as `Artist - Album/NN. Artist - Title.mp3`.
   and restored on restart. A restart comes back paused at that spot; press
   play to carry on. If the folder isn't there yet (a drive not mounted), the spot is kept and
   tried again when the popup is opened.
+- Visualizer styles (click the visualizer to cycle, or set `visualizerStyle`):
+  **bars**; **dots**, a ring of ~500 dots seen from just above, turning faster
+  with the bass, each slice of the ring a frequency band whose dots rise with
+  it; and **vector**, a 3D wireframe landscape of the spectrum over time
+  (newest in front, older rows receding, hidden lines removed) swaying round.
+  The 3D styles are drawn on a Canvas at 30 fps only while the popup is open
+  and something is playing.
 - Visualizer colours come from the artwork: the most vivid colour on the cover
   sweeping into the most vivid one of a different hue, adjusted to stand out in
   dark and light themes, blending over when the album changes. Covers without
@@ -130,11 +137,13 @@ Set in Omarchy's settings for the widget, or inline on its entry in
 | `crossfadeSec` | `5` | overlap between tracks, 0 to 12 (0 = off) |
 | `skipSilence` | `true` | skip silence at the start and end of tracks |
 | `levelLoudness` | `true` | play tracks at about the same loudness |
+| `visualizerStyle` | `bars` | `bars`, `dots` or `vector` |
 
 ## Keybindings / scripting
 
 ```bash
 omarchy-shell usbplayer toggle | next | previous | stop | eject | shuffle
+omarchy-shell usbplayer visualizer bars | dots | vector | cycle
 omarchy-shell usbplayer repeat off | all | one | cycle
 omarchy-shell usbplayer crossfade 5
 omarchy-shell usbplayer skipSilence true|false

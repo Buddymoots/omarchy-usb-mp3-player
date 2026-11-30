@@ -25,7 +25,8 @@
       "rootPath": "",
       "crossfadeSec": 5,
       "skipSilence": true,
-      "levelLoudness": true
+      "levelLoudness": true,
+      "visualizerStyle": "bars"
     },
     "schema": [
       {
@@ -58,6 +59,18 @@
         "label": "Level volume",
         "defaultValue": true,
         "description": "Play every track at about the same loudness."
+      },
+      {
+        "key": "visualizerStyle",
+        "type": "enum",
+        "label": "Visualizer",
+        "options": [
+          "bars",
+          "dots",
+          "vector"
+        ],
+        "defaultValue": "bars",
+        "description": "bars, dots (a rotating ring of dots) or vector (a 3D wireframe terrain). Click the visualizer to cycle."
       }
     ]
   }

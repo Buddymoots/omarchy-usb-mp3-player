@@ -629,53 +629,19 @@ Panel {
             }
           }
 
-          // Visualizer: bars rising from a baseline with a faded reflection.
-          Item {
-            id: viz
+          Visualizer {
             width: parent.width
             height: Style.space(84)
-            readonly property int barTotal: root.levels.length || 1
-            readonly property real slotW: width / barTotal
-            readonly property real floorY: height * 0.74
-
-            Repeater {
-              model: root.levels.length
-
-              Item {
-                id: vizBar
-                required property int index
-                readonly property color tint: root.barColor(index, viz.barTotal)
-                readonly property real level: root.levels[index] || 0
-                readonly property real barH: Math.max(Style.space(2), viz.floorY * level)
-                x: index * viz.slotW + viz.slotW * 0.18
-                width: viz.slotW * 0.64
-                height: viz.height
-
-                Rectangle {
-                  id: barRect
-                  width: parent.width
-                  height: parent.barH
-                  y: viz.floorY - height
-                  radius: Math.min(width / 2, Style.space(3))
-                  gradient: Gradient {
-                    GradientStop { position: 0.0; color: Qt.lighter(vizBar.tint, 1.3) }
-                    GradientStop { position: 1.0; color: vizBar.tint }
-                  }
-                  Behavior on height { NumberAnimation { duration: 60; easing.type: Easing.OutQuad } }
-                }
-
-                Rectangle {
-                  width: parent.width
-                  height: barRect.height * 0.32
-                  y: viz.floorY + Style.space(2)
-                  radius: barRect.radius
-                  opacity: 0.22
-                  gradient: Gradient {
-                    GradientStop { position: 0.0; color: vizBar.tint }
-                    GradientStop { position: 1.0; color: "transparent" }
-                  }
-                }
-              }
+            levels: root.levels
+            style: root.svc ? root.svc.visualizerStyle : "bars"
+            playing: root.playing
+            active: root.opened
+            background: Commons.Color.popups.background
+            colorAt: root.barColor
+            onClicked: {
+              if (!root.svc) return
+              var all = root.svc.visualizerStyles
+              root.svc.editPreference("visualizerStyle", all[(all.indexOf(style) + 1) % all.length])
             }
           }
 

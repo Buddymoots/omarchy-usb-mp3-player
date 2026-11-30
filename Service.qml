@@ -70,6 +70,10 @@ Item {
   // volume, so quiet tracks are only raised as far as the volume leaves room.
   property bool levelLoudness: true
   readonly property real targetLufs: -12
+  // "bars", "dots" (a rotating ring of dots) or "vector" (a 3D wireframe
+  // terrain of the spectrum over time). A preference, like the ones above.
+  property string visualizerStyle: "bars"
+  readonly property var visualizerStyles: ["bars", "dots", "vector"]
   readonly property int maxCrossfadeMs: 12000
   readonly property int skipFadeMs: 600
 
@@ -406,6 +410,10 @@ Item {
     if (key === "crossfadeSec") {
       setCrossfade(Number(value) * 1000)
       preferencesEdited({ crossfadeSec: Math.round(crossfadeMs / 1000) })
+    } else if (key === "visualizerStyle") {
+      if (visualizerStyles.indexOf(value) < 0) return
+      visualizerStyle = value
+      preferencesEdited({ visualizerStyle: value })
     } else if (key === "skipSilence" || key === "levelLoudness") {
       root[key] = value === true || value === "true"
       var changes = {}
@@ -458,7 +466,7 @@ Item {
     meta = next
   }
 
-  // omarchy-shell usbplayer <toggle|next|previous|stop|eject|shuffle|crossfade <s>|volume <0-100>|search <q>|results|playResult <n>|reindex|repeat <off|all|one|cycle>|open <dir>|status>
+  // omarchy-shell usbplayer <toggle|next|previous|stop|eject|visualizer <bars|dots|vector|cycle>|shuffle|crossfade <s>|volume <0-100>|search <q>|results|playResult <n>|reindex|repeat <off|all|one|cycle>|open <dir>|status>
   // so playback can be bound to keys in ~/.config/hypr/bindings.lua.
   IpcHandler {
     target: "usbplayer"
@@ -467,6 +475,12 @@ Item {
     function previous(): void { root.previous() }
     function stop(): void { root.stop() }
     function eject(): void { root.eject() }
+    // bars | dots | vector | cycle
+    function visualizer(style: string): void {
+      var all = root.visualizerStyles
+      root.editPreference("visualizerStyle", style === "cycle"
+        ? all[(all.indexOf(root.visualizerStyle) + 1) % all.length] : style)
+    }
     function open(path: string): void { root.openFolder(path, true) }
     function seek(seconds: real): void { root.seek(seconds * 1000) }
     function shuffle(): void { root.toggleShuffle() }
@@ -492,7 +506,7 @@ Item {
         current: root.current, previous: root.previousTrack, next: root.nextTrack,
         shuffle: root.shuffle, repeat: root.repeat, crossfade: root.crossfadeMs / 1000,
         volume: Math.round(root.volume * 100),
-        skipSilence: root.skipSilence, levelLoudness: root.levelLoudness,
+        skipSilence: root.skipSilence, levelLoudness: root.levelLoudness, visualizer: root.visualizerStyle,
         analysis: root._analysis[root.tracks[root.index]] || null,
         levelDb: Math.round(20 * Math.log(root.player.level) / Math.LN10 * 10) / 10,
         fading: root._fadingDeck !== null, gains: [Math.round(deckA.gain * 100), Math.round(deckB.gain * 100)],
