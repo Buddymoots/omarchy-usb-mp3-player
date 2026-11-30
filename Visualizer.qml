@@ -4,6 +4,8 @@ import qs.Commons
 // The popup's visualizer: bars, or one of two 3D scenes drawn on a Canvas
 // from the same spectrum, coloured with the artwork palette.
 //   dots   a ring of dots seen from just above, turning (faster with bass)
+//   helix  two strands of dots twisting round a horizontal axis, swelling
+//          with the bands from bass (left) to treble (right)
 //   vector the spectrum over time as a swaying 3D wireframe landscape
 Item {
   id: viz
@@ -125,6 +127,7 @@ Item {
       var ctx = getContext("2d")
       ctx.reset()
       if (style === "dots") paintDots(ctx)
+      else if (style === "helix") paintHelix(ctx)
       else if (style === "vector") paintVector(ctx)
     }
 
@@ -167,6 +170,66 @@ Item {
           ctx.fillStyle = fill
           ctx.fillRect(cx + x * f - size / 2, cy + sy * f - size / 2, size, size)
         }
+      }
+    }
+
+    // Two strands of dots twisting round a horizontal axis (a double
+    // helix), turning with the shared spin. Left to right is bass to
+    // treble; the helix swells where its band is loud. Faint rungs join
+    // the strands, and dots are drawn far to near so they overlap right.
+    function paintHelix(ctx) {
+      var l = viz.levels || []
+      var n = l.length || 32
+      var cols = palette(n)
+      var W = width, H = height
+      var cy = H / 2
+      var left = W * 0.04, span = W * 0.92
+      var columns = 72, turns = 2.5
+      var base = H * 0.1, swell = H * 0.3
+      var camera = H * 3
+      var dots = []
+      var strands = [[], []]
+      for (var c = 0; c < columns; c++) {
+        var t = c / (columns - 1)
+        var pos = t * (n - 1)
+        var b0 = Math.floor(pos), b1 = Math.min(n - 1, b0 + 1), fr = pos - b0
+        var lv = (l[b0] || 0) * (1 - fr) + (l[b1] || 0) * fr
+        var band = Math.round(pos)
+        var r = base + lv * swell
+        var a = t * turns * Math.PI * 2 + spin
+        var x = left + t * span
+        for (var k = 0; k < 2; k++) {
+          var th = a + k * Math.PI
+          var y3 = Math.cos(th) * r, z3 = Math.sin(th) * r
+          var f = camera / (camera - z3)
+          var d = { x: x, y: cy + y3 * f, z: z3, r: r, band: band, lv: lv, rung: false }
+          dots.push(d)
+          strands[k].push(d)
+        }
+        // Rungs: a few small dots across between the strands.
+        if (c % 4 === 2) {
+          var p0 = strands[0][c], p1 = strands[1][c]
+          for (var m = 1; m <= 3; m++) {
+            var u = m / 4
+            dots.push({ x: x, y: p0.y + (p1.y - p0.y) * u, z: p0.z + (p1.z - p0.z) * u,
+              r: r, band: band, lv: lv, rung: true })
+          }
+        }
+      }
+      dots.sort(function(p, q) { return p.z - q.z })
+      var styles = {}
+      for (var i = 0; i < dots.length; i++) {
+        var p = dots[i]
+        var depth = p.r > 0 ? (p.z / p.r + 1) / 2 : 0.5    // 0 far, 1 near
+        var size = (p.rung ? 0.7 : 1.1) + (p.rung ? 0.6 : 1.6) * depth + 1.1 * p.lv
+        var step = Math.round((p.rung ? 0.12 + 0.25 * depth : 0.3 + 0.7 * depth) * 10)
+        var key = p.band * 16 + step
+        var fill = styles[key]
+        if (fill === undefined) fill = styles[key] = rgba(cols[p.band], step / 10)
+        ctx.fillStyle = fill
+        ctx.beginPath()
+        ctx.arc(p.x, p.y, size, 0, Math.PI * 2)
+        ctx.fill()
       }
     }
 

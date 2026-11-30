@@ -70,10 +70,11 @@ Item {
   // volume, so quiet tracks are only raised as far as the volume leaves room.
   property bool levelLoudness: true
   readonly property real targetLufs: -12
-  // "bars", "dots" (a rotating ring of dots) or "vector" (a 3D wireframe
-  // terrain of the spectrum over time). A preference, like the ones above.
+  // "bars", "dots" (a rotating ring of dots), "helix" (a twisting double
+  // helix of dots) or "vector" (a 3D wireframe terrain of the spectrum over
+  // time). A preference, like the ones above.
   property string visualizerStyle: "bars"
-  readonly property var visualizerStyles: ["bars", "dots", "vector"]
+  readonly property var visualizerStyles: ["bars", "dots", "helix", "vector"]
   readonly property int maxCrossfadeMs: 12000
   readonly property int skipFadeMs: 600
 
@@ -466,7 +467,7 @@ Item {
     meta = next
   }
 
-  // omarchy-shell usbplayer <toggle|next|previous|stop|eject|visualizer <bars|dots|vector|cycle>|shuffle|crossfade <s>|volume <0-100>|search <q>|results|playResult <n>|reindex|repeat <off|all|one|cycle>|open <dir>|status>
+  // omarchy-shell usbplayer <toggle|next|previous|stop|eject|visualizer <bars|dots|helix|vector|cycle>|shuffle|crossfade <s>|volume <0-100>|search <q>|results|playResult <n>|reindex|repeat <off|all|one|cycle>|open <dir>|status>
   // so playback can be bound to keys in ~/.config/hypr/bindings.lua.
   IpcHandler {
     target: "usbplayer"
@@ -475,7 +476,7 @@ Item {
     function previous(): void { root.previous() }
     function stop(): void { root.stop() }
     function eject(): void { root.eject() }
-    // bars | dots | vector | cycle
+    // bars | dots | helix | vector | cycle
     function visualizer(style: string): void {
       var all = root.visualizerStyles
       root.editPreference("visualizerStyle", style === "cycle"

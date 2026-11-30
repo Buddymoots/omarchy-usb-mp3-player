@@ -67,10 +67,11 @@
         "options": [
           "bars",
           "dots",
+          "helix",
           "vector"
         ],
         "defaultValue": "bars",
-        "description": "bars, dots (a rotating ring of dots) or vector (a 3D wireframe terrain). Click the visualizer to cycle."
+        "description": "bars, dots (a rotating ring of dots), helix (a twisting double helix of dots) or vector (a 3D wireframe terrain). Click the visualizer to cycle."
       }
     ]
   }
