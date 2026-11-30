@@ -868,25 +868,53 @@ Item {
   // (Re)start analysis at the current position. Frames already buffered are
   // kept, so pausing and resuming within analysed audio costs nothing.
   function startSpectrum() {
-    spectrumProc.running = false
-    if (!playing || index < 0) return
+    if (!playing || index < 0) { stopSpectrum(); return }
     var frame = Math.floor(playbackMs() / 1000 * spectrumFps)
     // Already have the next second buffered: resume from where it stops.
     var from = frame
     while (_frames[from] !== undefined && from < frame + spectrumFps) from++
-    spectrumProc.command = ["setpriv", "--pdeathsig", "TERM", "python3", "-I", binDir + "/spectrum",
-      tracks[index], String(from / spectrumFps), String(barCount), String(spectrumFps)]
+    launchSpectrum(["setpriv", "--pdeathsig", "TERM", "python3", "-I", binDir + "/spectrum",
+      tracks[index], String(from / spectrumFps), String(barCount), String(spectrumFps)])
+  }
+
+  // A Process that is still exiting ignores being started again, which left
+  // the visualizer without data for a whole track after quick track changes
+  // and seeks. So a new run waits for the old one to exit (onExited).
+  property var _spectrumNext: null
+  property int _spectrumGap: 0      // timer ticks playing without a frame
+
+  function launchSpectrum(command) {
+    if (spectrumProc.running) {
+      _spectrumNext = command
+      spectrumProc.running = false
+      return
+    }
+    _spectrumNext = null
+    spectrumProc.command = command
     spectrumProc.running = true
   }
 
-  function resetSpectrum() {
+  function stopSpectrum() {
+    _spectrumNext = null
     spectrumProc.running = false
+  }
+
+  function resetSpectrum() {
+    stopSpectrum()
     _frames = ({})
     _waves = ({})
   }
 
   Process {
     id: spectrumProc
+    onExited: {
+      var next = root._spectrumNext
+      root._spectrumNext = null
+      if (next && root.playing) {
+        spectrumProc.command = next
+        spectrumProc.running = true
+      }
+    }
     stdout: SplitParser {
       onRead: function(line) {
         var halves = String(line || "").split("|")
@@ -934,7 +962,7 @@ Item {
     _posValue = player.position
     _posStamp = Date.now()
     if (playing) startSpectrum()
-    else spectrumProc.running = false
+    else stopSpectrum()
   }
 
   Timer {
@@ -950,6 +978,13 @@ Item {
         list.push(frame ? frame[i] : root.levels[i] * 0.8)
       }
       root.levels = list
+      // Safety net: playing, no spectrum for 1.5 s and nothing producing
+      // one (a missed restart, or the helper died): start it again.
+      root._spectrumGap = root.playing && !frame ? root._spectrumGap + 1 : 0
+      if (root._spectrumGap > root.spectrumFps * 1.5 && !spectrumProc.running && !root._spectrumNext) {
+        root._spectrumGap = 0
+        root.startSpectrum()
+      }
       var w = root.playing ? root._waves[at] : null
       // No slice: the trace relaxes back to a flat line.
       root.wave = w ? w : root.wave.map(function(v) { return v * 0.7 })
