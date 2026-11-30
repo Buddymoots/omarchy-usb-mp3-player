@@ -66,12 +66,15 @@
         "label": "Visualizer",
         "options": [
           "bars",
+          "matrix",
           "dots",
           "helix",
+          "stars",
+          "cloud",
           "vector"
         ],
         "defaultValue": "bars",
-        "description": "bars, dots (a rotating ring of dots), helix (a twisting double helix of dots) or vector (a 3D wireframe terrain). Click the visualizer to cycle."
+        "description": "bars, matrix (LED dot matrix), dots (a rotating ring of dots), helix (a twisting double helix of dots), stars (a starfield), cloud (a point-cloud terrain) or vector (a 3D wireframe terrain). Click the visualizer to cycle."
       }
     ]
   }

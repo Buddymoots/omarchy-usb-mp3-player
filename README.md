@@ -104,14 +104,20 @@ libraries organised as `Artist - Album/NN. Artist - Title.mp3`.
   play to carry on. If the folder isn't there yet (a drive not mounted), the spot is kept and
   tried again when the popup is opened.
 - Visualizer styles (click the visualizer to cycle, or set `visualizerStyle`):
-  **bars**; **dots**, a ring of ~500 dots seen from just above, turning faster
-  with the bass, each slice of the ring a frequency band whose dots rise with
-  it; **helix**, two strands of dots twisting round a horizontal axis like
-  DNA, bass on the left to treble on the right, swelling where the music is
-  loud and spinning faster with the bass; and **vector**, a 3D wireframe
-  landscape of the spectrum over time
-  (newest in front, older rows receding, hidden lines removed) swaying round.
-  The 3D styles are drawn on a Canvas at 30 fps only while the popup is open
+  - **bars**: bars with a faded reflection.
+  - **matrix**: an LED dot-matrix display; columns of round dots light from
+    the bottom, with a peak dot per column that hangs, then falls.
+  - **dots**: a ring of ~500 dots seen from just above, turning faster with
+    the bass; each slice of the ring is a band whose dots rise with it.
+  - **helix**: two strands of dots twisting round a horizontal axis like DNA,
+    bass on the left to treble on the right, swelling where the music is loud.
+  - **stars**: a starfield flown through faster as the music gets louder;
+    bass hits fire bursts of stars, each coloured by the band that launched it.
+  - **cloud**: the spectrum over time as a 3D point cloud, newest in front,
+    older rows receding, swaying round.
+  - **vector**: the same landscape as a wireframe with hidden lines removed.
+
+  All but bars are drawn on a Canvas at 30 fps, only while the popup is open
   and something is playing.
 - Visualizer colours come from the artwork: the most vivid colour on the cover
   sweeping into the most vivid one of a different hue, adjusted to stand out in
@@ -140,13 +146,13 @@ Set in Omarchy's settings for the widget, or inline on its entry in
 | `crossfadeSec` | `5` | overlap between tracks, 0 to 12 (0 = off) |
 | `skipSilence` | `true` | skip silence at the start and end of tracks |
 | `levelLoudness` | `true` | play tracks at about the same loudness |
-| `visualizerStyle` | `bars` | `bars`, `dots`, `helix` or `vector` |
+| `visualizerStyle` | `bars` | `bars`, `matrix`, `dots`, `helix`, `stars`, `cloud` or `vector` |
 
 ## Keybindings / scripting
 
 ```bash
 omarchy-shell usbplayer toggle | next | previous | stop | eject | shuffle
-omarchy-shell usbplayer visualizer bars | dots | helix | vector | cycle
+omarchy-shell usbplayer visualizer bars | matrix | dots | helix | stars | cloud | vector | cycle
 omarchy-shell usbplayer repeat off | all | one | cycle
 omarchy-shell usbplayer crossfade 5
 omarchy-shell usbplayer skipSilence true|false

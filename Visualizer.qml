@@ -3,9 +3,13 @@ import qs.Commons
 
 // The popup's visualizer: bars, or one of two 3D scenes drawn on a Canvas
 // from the same spectrum, coloured with the artwork palette.
+//   matrix an LED dot-matrix display with peak dots that hang, then fall
 //   dots   a ring of dots seen from just above, turning (faster with bass)
 //   helix  two strands of dots twisting round a horizontal axis, swelling
 //          with the bands from bass (left) to treble (right)
+//   stars  a starfield flown through faster as the music gets louder, bass
+//          hits firing bursts of stars coloured by the band that launched them
+//   cloud  the vector landscape as a point cloud
 //   vector the spectrum over time as a swaying 3D wireframe landscape
 Item {
   id: viz
@@ -75,6 +79,10 @@ Item {
     property var history: []       // terrain rows, newest first
     property real lastTick: 0
     property real energy: 0
+    property var peaks: []         // matrix: peak level per band
+    property var peakHeld: []      // matrix: seconds each peak still hangs
+    property var stars: []         // stars: {x, y, z, band}
+    property real lastBass: 0
     readonly property int rows: 18
     readonly property bool animating: visible && viz.active
       && (viz.playing || energy > 0.003)
@@ -106,6 +114,9 @@ Item {
       var h = history.slice(0, rows - 1)
       h.unshift(l.slice())
       history = h
+      if (style === "matrix") stepPeaks(l, dt)
+      if (style === "stars") stepStars(l, dt, bass)
+      lastBass = bass
       requestPaint()
     }
 
@@ -113,7 +124,12 @@ Item {
       lastTick = 0
       if (!animating) requestPaint()
     }
-    onStyleChanged: requestPaint()
+    onStyleChanged: {
+      peaks = []
+      peakHeld = []
+      stars = []
+      requestPaint()
+    }
     readonly property string style: viz.style
 
     Timer {
@@ -128,6 +144,9 @@ Item {
       ctx.reset()
       if (style === "dots") paintDots(ctx)
       else if (style === "helix") paintHelix(ctx)
+      else if (style === "matrix") paintMatrix(ctx)
+      else if (style === "stars") paintStars(ctx)
+      else if (style === "cloud") paintCloud(ctx)
       else if (style === "vector") paintVector(ctx)
     }
 
@@ -236,11 +255,12 @@ Item {
     // The spectrum over time as a wireframe landscape: newest row in
     // front, older rows receding, each row hiding what's behind it,
     // the whole surface swaying round in 3D.
-    function paintVector(ctx) {
-      var h = history
-      if (!h.length) return
-      var n = h[0].length || 32
-      var cols = palette(n)
+    // Projects terrain row r (history[r]) at `columns` points across:
+    // [screenX, screenY, groundY, scale, level, band] per point. Rows are
+    // spaced in depth, and the whole surface yaws to and fro (sway).
+    function terrainRow(r, columns) {
+      var row = history[r] || []
+      var n = row.length || 32
       var W = width, H = height
       var yaw = Math.sin(sway) * 0.4
       var cy = Math.cos(yaw), sy = Math.sin(yaw)
@@ -249,32 +269,44 @@ Item {
       // Turned to either side, the nearest point still sits on the ground
       // line: depth is measured from the closest the surface can come.
       var nearest = -span * Math.sin(0.4)
-      var bg = viz.background
+      var zRow = r * depthStep - (rows * depthStep) / 2
+      var pts = []
+      for (var i = 0; i < columns; i++) {
+        var t = i / (columns - 1)
+        var pos = t * (n - 1)
+        var b0 = Math.floor(pos), b1 = Math.min(n - 1, b0 + 1), fr = pos - b0
+        var lv = (row[b0] || 0) * (1 - fr) + (row[b1] || 0) * fr
+        var x = (t * 2 - 1) * span
+        // Yaw around the vertical axis through the middle.
+        var xr = x * cy - zRow * sy
+        var zr = x * sy + zRow * cy + (rows * depthStep) / 2 - nearest
+        var f = camera / (camera + zr * 1.6)
+        var base = horizon + (ground - horizon) * f
+        pts.push([W / 2 + xr * f, base - lv * lift * f, base, f, lv, Math.round(pos)])
+      }
+      return pts
+    }
+
+    // The spectrum over time as a wireframe landscape: newest row in
+    // front, older rows receding, each row hiding what's behind it.
+    function paintVector(ctx) {
+      var h = history
+      if (!h.length) return
+      var n = h[0].length || 32
+      var cols = palette(n)
+      var W = width
       var grad = ctx.createLinearGradient(0, 0, W, 0)
       grad.addColorStop(0, rgba(cols[0], 1))
       grad.addColorStop(1, rgba(cols[n - 1], 1))
       for (var r = h.length - 1; r >= 0; r--) {
-        var row = h[r]
-        var zRow = r * depthStep - (rows * depthStep) / 2
-        var pts = []
-        for (var i = 0; i < n; i++) {
-          var x = (i / (n - 1) * 2 - 1) * span
-          var z = zRow
-          // Yaw around the vertical axis through the middle.
-          var xr = x * cy - z * sy
-          var zr = x * sy + z * cy + (rows * depthStep) / 2 - nearest
-          var f = camera / (camera + zr * 1.6)
-          var px = W / 2 + xr * f
-          var base = horizon + (ground - horizon) * f
-          pts.push([px, base - (row[i] || 0) * lift * f, base])
-        }
+        var pts = terrainRow(r, n)
         // Fill under the line in the popup colour to hide rows behind.
         ctx.beginPath()
         ctx.moveTo(pts[0][0], pts[0][2])
         for (var a = 0; a < pts.length; a++) ctx.lineTo(pts[a][0], pts[a][1])
         ctx.lineTo(pts[pts.length - 1][0], pts[pts.length - 1][2])
         ctx.closePath()
-        ctx.fillStyle = rgba(bg, 1)
+        ctx.fillStyle = rgba(viz.background, 1)
         ctx.fill()
         ctx.beginPath()
         ctx.moveTo(pts[0][0], pts[0][1])
@@ -286,6 +318,131 @@ Item {
         ctx.globalAlpha = 1
       }
     }
+
+    // The same landscape as a cloud of points: denser across than the
+    // wireframe, fading and shrinking into the distance, no hidden lines.
+    function paintCloud(ctx) {
+      var h = history
+      if (!h.length) return
+      var n = h[0].length || 32
+      var cols = palette(n)
+      var styles = {}
+      for (var r = h.length - 1; r >= 0; r--) {
+        var pts = terrainRow(r, 48)
+        var fade = 0.2 + 0.8 * Math.pow(1 - r / rows, 1.3)
+        for (var i = 0; i < pts.length; i++) {
+          var p = pts[i]
+          var step = Math.round(fade * Math.min(1, 0.6 + p[4]) * 10)
+          var key = p[5] * 16 + step
+          var fill = styles[key]
+          if (fill === undefined) fill = styles[key] = rgba(cols[p[5]], step / 10)
+          var size = (1.1 + 2 * p[4]) * p[3] + 0.6
+          ctx.fillStyle = fill
+          ctx.fillRect(p[0] - size / 2, p[1] - size / 2, size, size)
+        }
+      }
+    }
+
+    // LED dot matrix: a column of round dots per band lighting from the
+    // bottom, unlit dots faintly visible, a peak dot per column that hangs
+    // for a moment and then falls.
+    function stepPeaks(l, dt) {
+      var p = peaks.slice(), held = peakHeld.slice()
+      for (var i = 0; i < l.length; i++) {
+        var v = l[i] || 0
+        if (p[i] === undefined || v >= p[i]) { p[i] = v; held[i] = 0.45 }
+        else if (held[i] > 0) held[i] -= dt
+        else p[i] = Math.max(v, p[i] - dt * 0.9)
+      }
+      peaks = p
+      peakHeld = held
+    }
+
+    function paintMatrix(ctx) {
+      var l = viz.levels || []
+      var n = l.length || 32
+      var cols = palette(n)
+      var W = width, H = height
+      var rowsLit = 7
+      var cw = W / n, ch = H / (rowsLit + 0.4)
+      var rad = Math.max(1.2, Math.min(cw, ch) * 0.34)
+      var off = rgba(viz.colorAt(0, 1), 0.07)
+      for (var i = 0; i < n; i++) {
+        var lit = Math.round((l[i] || 0) * rowsLit)
+        var peak = Math.min(rowsLit - 1, Math.round((peaks[i] || 0) * rowsLit) - 1)
+        var cx = (i + 0.5) * cw
+        for (var r = 0; r < rowsLit; r++) {
+          var y = H - (r + 0.7) * ch
+          var on = r < lit
+          // Brighter towards the top of a lit column.
+          ctx.fillStyle = on ? rgba(cols[i], 0.55 + 0.45 * (r + 1) / rowsLit)
+            : r === peak && peak >= 0 ? rgba(cols[i], 0.95) : off
+          ctx.beginPath()
+          ctx.arc(cx, y, rad, 0, Math.PI * 2)
+          ctx.fill()
+        }
+      }
+    }
+
+    // Starfield: stars stream out of the middle towards the viewer. Louder
+    // music flies faster; a sudden rise in bass fires a burst. Each star is
+    // launched by a band (picked by loudness) and wears its colour.
+    function stepStars(l, dt, bass) {
+      var n = l.length || 32
+      var list = []
+      var speed = 0.25 + energy * 2.6 + bass * 1.2
+      for (var i = 0; i < stars.length; i++) {
+        var s = stars[i]
+        s.pz = s.z
+        s.z -= dt * speed
+        if (s.z > 0.04) list.push(s)
+      }
+      var births = dt * (18 + energy * 160)
+      if (bass - lastBass > 0.12) births += 24 + bass * 30
+      var total = 0
+      for (var b = 0; b < n; b++) total += (l[b] || 0) + 0.02
+      for (var k = 0; k < births && list.length < 320; k++) {
+        var pick = Math.random() * total, band = 0
+        for (; band < n - 1; band++) { pick -= (l[band] || 0) + 0.02; if (pick <= 0) break }
+        var a = Math.random() * Math.PI * 2
+        var d = 0.05 + Math.random() * 0.95
+        list.push({ x: Math.cos(a) * d, y: Math.sin(a) * d, z: 1, pz: 1, band: band })
+      }
+      stars = list
+    }
+
+    function paintStars(ctx) {
+      var l = viz.levels || []
+      var n = l.length || 32
+      var cols = palette(n)
+      var W = width, H = height
+      var cx = W / 2, cy = H / 2
+      var sx = W * 0.5, sy = H * 0.5
+      ctx.lineCap = "round"
+      for (var i = 0; i < stars.length; i++) {
+        var s = stars[i]
+        var px = cx + s.x / s.z * sx * 0.35, py = cy + s.y / s.z * sy * 0.35
+        if (px < -4 || px > W + 4 || py < -4 || py > H + 4) continue
+        var qx = cx + s.x / s.pz * sx * 0.35, qy = cy + s.y / s.pz * sy * 0.35
+        // A short tail behind the star, so fast flight reads as speed.
+        var dx = px - qx, dy = py - qy, len = Math.sqrt(dx * dx + dy * dy)
+        var maxTail = 3 + 9 * (1 - s.z)
+        if (len > maxTail) { qx = px - dx / len * maxTail; qy = py - dy / len * maxTail }
+        var near = 1 - s.z
+        var c = cols[Math.min(n - 1, s.band)]
+        ctx.strokeStyle = rgba(c, 0.15 + 0.45 * near)
+        ctx.lineWidth = 0.5 + 1.4 * near
+        ctx.beginPath()
+        ctx.moveTo(qx, qy)
+        ctx.lineTo(px, py)
+        ctx.stroke()
+        ctx.fillStyle = rgba(c, 0.4 + 0.6 * near)
+        ctx.beginPath()
+        ctx.arc(px, py, 0.6 + 1.6 * near, 0, Math.PI * 2)
+        ctx.fill()
+      }
+    }
+
   }
 
   MouseArea {
