@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Usage: playlist <dir> <command> [args...]
+
+Manages playlists stored as <dir>/<name>.m3u8 (standard extended M3U, one
+absolute path per line, so other players can open them too). Every command
+prints one JSON object on stdout:
+
+  list                       {"playlists": [{"name", "count"}, ...]}
+  read <name>                {"name", "tracks": [{"path", "available"}, ...]}
+  create <name>              {"ok", "name"}
+  rename <name> <new name>   {"ok", "name"}
+  delete <name>              {"ok"}
+  add <name> <path>          {"ok", "added": bool}   (false: already in it)
+  remove <name> <index>      {"ok"}
+
+Failures print {"ok": false, "error": "..."}. Files are written atomically.
+Relative paths in playlists made elsewhere are resolved against <dir>.
+"""
+import json
+import os
+import sys
+
+EXT = ".m3u8"
+
+
+def out(obj):
+    print(json.dumps(obj), flush=True)
+
+
+def fail(message):
+    out({"ok": False, "error": message})
+    sys.exit(0)
+
+
+def clean_name(name):
+    name = " ".join(str(name).split())
+    if not name or name in (".", "..") or "/" in name or len(name) > 80:
+        fail("Use a name of 1 to 80 characters without /")
+    return name
+
+
+def path_of(folder, name):
+    return os.path.join(folder, clean_name(name) + EXT)
+
+
+def read_tracks(folder, file):
+    tracks = []
+    with open(file, encoding="utf-8", errors="surrogateescape") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("file://"):
+                line = line[7:]
+            tracks.append(line if os.path.isabs(line) else os.path.normpath(os.path.join(folder, line)))
+    return tracks
+
+
+def write_tracks(file, tracks):
+    tmp = file + ".tmp"
+    with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write("#EXTM3U\n")
+        for t in tracks:
+            title = os.path.splitext(os.path.basename(t))[0]
+            f.write("#EXTINF:-1,%s\n%s\n" % (title, t))
+    os.replace(tmp, file)
+
+
+def existing(folder, name):
+    file = path_of(folder, name)
+    if not os.path.isfile(file):
+        fail("No playlist called %s" % name)
+    return file
+
+
+def main():
+    if len(sys.argv) < 3:
+        fail("usage: playlist <dir> <command> [args]")
+    folder, command, args = sys.argv[1], sys.argv[2], sys.argv[3:]
+    os.makedirs(folder, exist_ok=True)
+
+    if command == "list":
+        items = []
+        for entry in sorted(os.listdir(folder), key=str.lower):
+            if entry.lower().endswith(EXT) or entry.lower().endswith(".m3u"):
+                file = os.path.join(folder, entry)
+                try:
+                    count = len(read_tracks(folder, file))
+                except OSError:
+                    continue
+                items.append({"name": os.path.splitext(entry)[0], "count": count})
+        out({"playlists": items})
+
+    elif command == "read" and len(args) == 1:
+        file = existing(folder, args[0])
+        tracks = read_tracks(folder, file)
+        out({"name": clean_name(args[0]),
+             "tracks": [{"path": t, "available": os.path.isfile(t)} for t in tracks]})
+
+    elif command == "create" and len(args) == 1:
+        file = path_of(folder, args[0])
+        if os.path.exists(file):
+            fail("There is already a playlist called %s" % clean_name(args[0]))
+        write_tracks(file, [])
+        out({"ok": True, "name": clean_name(args[0])})
+
+    elif command == "rename" and len(args) == 2:
+        file = existing(folder, args[0])
+        target = path_of(folder, args[1])
+        if os.path.exists(target) and os.path.realpath(target) != os.path.realpath(file):
+            fail("There is already a playlist called %s" % clean_name(args[1]))
+        os.replace(file, target)
+        out({"ok": True, "name": clean_name(args[1])})
+
+    elif command == "delete" and len(args) == 1:
+        os.remove(existing(folder, args[0]))
+        out({"ok": True})
+
+    elif command == "add" and len(args) == 2:
+        file = existing(folder, args[0])
+        tracks = read_tracks(folder, file)
+        if args[1] in tracks:
+            out({"ok": True, "added": False})
+            return
+        write_tracks(file, tracks + [args[1]])
+        out({"ok": True, "added": True})
+
+    elif command == "remove" and len(args) == 2:
+        file = existing(folder, args[0])
+        tracks = read_tracks(folder, file)
+        i = int(args[1])
+        if not 0 <= i < len(tracks):
+            fail("No such track")
+        write_tracks(file, tracks[:i] + tracks[i + 1:])
+        out({"ok": True})
+
+    else:
+        fail("Unknown command: %s" % command)
+
+
+if __name__ == "__main__":
+    main()

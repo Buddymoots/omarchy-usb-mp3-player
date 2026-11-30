@@ -173,6 +173,9 @@ Item {
   // Scans path and plays it; with startTrack, playback starts at that file.
   function openFolder(path, autoplay, startTrack) {
     if (!path) return
+    // Opening a folder (browser, search, restore) leaves playlist mode.
+    playingPlaylist = ""
+    _folderContext = null
     stop()
     _restoring = false
     _pendingSeekMs = -1
@@ -356,14 +359,22 @@ Item {
 
   // Releases the drive the current folder is on, then unmounts and powers
   // it off (bin/eject). Only drives udisks mounted under /run/media/$USER.
-  readonly property bool ejectable: folder.indexOf("/run/media/" + user + "/") === 0
+  readonly property string ejectPath: {
+    var media = "/run/media/" + user + "/"
+    if (folder.indexOf(media) === 0) return folder
+    var t = index >= 0 ? String(tracks[index] || "") : ""
+    return t.indexOf(media) === 0 ? t : ""
+  }
+  readonly property bool ejectable: ejectPath !== ""
   property bool ejecting: false
 
   function eject() {
     if (!ejectable || ejecting) return
     _resume = resumePoint()   // replugging the drive comes back to this spot
     saveTimer.restart()
-    var path = folder
+    var path = ejectPath
+    playingPlaylist = ""
+    _folderContext = null
     stop()
     releaseFiles(true)
     tracks = []
@@ -446,8 +457,11 @@ Item {
   // for each row as it scrolls into view.
   function requestMeta(i) {
     if (i < 0 || i >= tracks.length) return
-    var path = tracks[i]
-    if (_requestedMeta[path]) return
+    requestMetaPath(tracks[i])
+  }
+
+  function requestMetaPath(path) {
+    if (!path || _requestedMeta[path]) return
     _requestedMeta[path] = true
     _pendingMeta = _pendingMeta.concat([path])
     pumpMeta()
@@ -471,7 +485,7 @@ Item {
     meta = next
   }
 
-  // omarchy-shell usbplayer <toggle|next|previous|stop|eject|visualizer <bars|scope|matrix|dots|helix|stars|cloud|vector|cycle>|shuffle|crossfade <s>|volume <0-100>|search <q>|results|playResult <n>|reindex|repeat <off|all|one|cycle>|open <dir>|status>
+  // omarchy-shell usbplayer <toggle|next|previous|stop|eject|playlists|playlistCreate <n>|playlistHighlight <n>|playlistAdd|playlistPlay <n>|playlistStop|visualizer <bars|scope|matrix|dots|helix|stars|cloud|vector|cycle>|shuffle|crossfade <s>|volume <0-100>|search <q>|results|playResult <n>|reindex|repeat <off|all|one|cycle>|open <dir>|status>
   // so playback can be bound to keys in ~/.config/hypr/bindings.lua.
   IpcHandler {
     target: "usbplayer"
@@ -480,6 +494,16 @@ Item {
     function previous(): void { root.previous() }
     function stop(): void { root.stop() }
     function eject(): void { root.eject() }
+    function playlists(): string {
+      return JSON.stringify({ playlists: root.playlists, highlighted: root.highlightedPlaylist,
+        playing: root.playingPlaylist, view: root.playlistView })
+    }
+    function playlistCreate(name: string): void { root.createPlaylist(name) }
+    function playlistHighlight(name: string): void { root.highlightedPlaylist = name }
+    // Adds the current track to the highlighted playlist.
+    function playlistAdd(): void { root.addCurrentToPlaylist() }
+    function playlistPlay(name: string): void { root.playPlaylist(name, "") }
+    function playlistStop(): void { root.exitPlaylist() }
     // bars | scope | matrix | dots | helix | stars | cloud | vector | cycle
     function visualizer(style: string): void {
       var all = root.visualizerStyles
@@ -517,9 +541,280 @@ Item {
         fading: root._fadingDeck !== null, gains: [Math.round(deckA.gain * 100), Math.round(deckB.gain * 100)],
         upNext: root.order.slice(root.pos + 1, root.pos + 7).map(function(i) { return root.infoAt(i) }),
         spectrumFrames: Object.keys(root._frames).length, levels: root.levels.map(function(v) { return Math.round(v * 100) }),
+        playingPlaylist: root.playingPlaylist, highlightedPlaylist: root.highlightedPlaylist,
         error: root.lastError, loaded: root.loaded, notice: root.notice, ejectable: root.ejectable,
       })
     }
+  }
+
+  // ------------------------------------------------------------- playlists
+
+  // Playlists are .m3u8 files in playlistDir, managed by bin/playlist. One
+  // is highlighted: the + button adds the current track to it. Playing a
+  // playlist saves the folder spot (_folderContext) and switching it off
+  // goes back there.
+  readonly property string dataDir: (Quickshell.env("XDG_DATA_HOME") || home + "/.local/share") + "/usb-player"
+  readonly property string playlistDir: dataDir + "/playlists"
+  property var playlists: []              // [{ name, count }]
+  property string highlightedPlaylist: ""
+  property string playingPlaylist: ""     // "" while playing a folder
+  property var playlistView: null         // { name, tracks: [{ path, available }] }
+  property string playlistError: ""
+  property var _folderContext: null
+  property bool _restoringPlaylist: false
+  property bool _playAfterRestore: false
+  property var _plQueue: []
+  property var _plJob: null
+  property string _plOutput: ""
+
+  Component.onCompleted: refreshPlaylists()
+
+  // Runs bin/playlist commands one at a time; done(result) gets its JSON.
+  function playlistCommand(args, done) {
+    _plQueue = _plQueue.concat([{ args: args, done: done }])
+    pumpPlaylist()
+  }
+
+  function pumpPlaylist() {
+    if (playlistProc.running || _plQueue.length === 0) return
+    _plJob = _plQueue[0]
+    _plQueue = _plQueue.slice(1)
+    _plOutput = ""
+    playlistProc.command = ["python3", "-I", binDir + "/playlist", playlistDir].concat(_plJob.args)
+    playlistProc.running = true
+  }
+
+  Process {
+    id: playlistProc
+    stdout: SplitParser {
+      onRead: function(line) { root._plOutput += line }
+    }
+    onExited: {
+      var result
+      try { result = JSON.parse(root._plOutput) } catch (e) { result = { ok: false, error: "The playlist helper failed" } }
+      var job = root._plJob
+      root._plJob = null
+      if (job && job.done) job.done(result)
+      root.pumpPlaylist()
+    }
+  }
+
+  // A short message in the popup header that clears itself.
+  function flash(message) {
+    notice = message
+    noticeTimer.restart()
+  }
+
+  Timer {
+    id: noticeTimer
+    interval: 4000
+    property string shown: ""
+    onRunningChanged: if (running) shown = root.notice
+    onTriggered: if (root.notice === shown) root.notice = ""
+  }
+
+  function refreshPlaylists() {
+    playlistCommand(["list"], function(r) {
+      if (!r.playlists) return
+      playlists = r.playlists
+      var names = r.playlists.map(function(p) { return p.name })
+      if (names.indexOf(highlightedPlaylist) < 0) highlightedPlaylist = names.length ? names[0] : ""
+    })
+  }
+
+  function createPlaylist(name) {
+    playlistError = ""
+    playlistCommand(["create", String(name || "")], function(r) {
+      if (!r.ok) { playlistError = r.error; return }
+      highlightedPlaylist = r.name
+      refreshPlaylists()
+    })
+  }
+
+  function renamePlaylist(from, to) {
+    playlistError = ""
+    playlistCommand(["rename", from, String(to || "")], function(r) {
+      if (!r.ok) { playlistError = r.error; return }
+      if (highlightedPlaylist === from) highlightedPlaylist = r.name
+      if (playingPlaylist === from) playingPlaylist = r.name
+      if (playlistView && playlistView.name === from) viewPlaylist(r.name)
+      refreshPlaylists()
+    })
+  }
+
+  function deletePlaylist(name) {
+    playlistError = ""
+    if (playingPlaylist === name) exitPlaylist()
+    playlistCommand(["delete", name], function(r) {
+      if (!r.ok) { playlistError = r.error; return }
+      if (playlistView && playlistView.name === name) playlistView = null
+      refreshPlaylists()
+    })
+  }
+
+  // Shows a playlist's tracks in the Playlists view.
+  function viewPlaylist(name) {
+    playlistCommand(["read", name], function(r) {
+      if (!r.tracks) { playlistError = r.error || ""; playlistView = null; return }
+      playlistView = { name: r.name, tracks: r.tracks }
+      for (var i = 0; i < r.tracks.length && i < 200; i++) requestMetaPath(r.tracks[i].path)
+    })
+  }
+
+  // The + button: the current track into the highlighted playlist.
+  function addCurrentToPlaylist() {
+    var target = highlightedPlaylist
+    if (!target || index < 0) return false
+    var path = tracks[index]
+    playlistCommand(["add", target, path], function(r) {
+      if (!r.ok) { flash(r.error); return }
+      flash(r.added ? "Added to " + target : "Already in " + target)
+      refreshPlaylists()
+      if (playlistView && playlistView.name === target) viewPlaylist(target)
+      if (r.added && playingPlaylist === target) appendToPlaying(path)
+    })
+    return true
+  }
+
+  function removeFromPlaylist(name, i) {
+    if (!playlistView || playlistView.name !== name || !playlistView.tracks[i]) return
+    var path = playlistView.tracks[i].path
+    playlistCommand(["remove", name, String(i)], function(r) {
+      if (!r.ok) { playlistError = r.error; return }
+      refreshPlaylists()
+      viewPlaylist(name)
+      if (playingPlaylist === name) removeFromPlaying(path)
+    })
+  }
+
+  // The playing playlist changed underneath us: keep playing, keep order.
+  function appendToPlaying(path) {
+    if (tracks.indexOf(path) >= 0) return
+    var t = tracks.length
+    tracks = tracks.concat([path])
+    if (shuffle) {
+      var at = pos + 1 + Math.floor(Math.random() * (order.length - pos))
+      order = order.slice(0, at).concat([t]).concat(order.slice(at))
+    } else {
+      order = order.concat([t])
+    }
+  }
+
+  function removeFromPlaying(path) {
+    var t = tracks.indexOf(path)
+    if (t < 0) return
+    var current = index >= 0 ? tracks[index] : ""
+    tracks = tracks.filter(function(p, i) { return i !== t })
+    order = order.filter(function(i) { return i !== t }).map(function(i) { return i > t ? i - 1 : i })
+    if (path !== current) {
+      index = tracks.indexOf(current)
+      pos = order.indexOf(index)
+      return
+    }
+    // The playing track was removed: move on to what came after it.
+    if (!tracks.length) { exitPlaylist(); return }
+    var p = Math.min(pos, order.length - 1)
+    if (playing) playAt(p)
+    else { stop(); pos = p; index = order[p] }
+  }
+
+  // Switches to playing a playlist (from startPath if given).
+  function playPlaylist(name, startPath) {
+    playlistCommand(["read", name], function(r) {
+      if (!r.tracks) { flash(r.error || "Could not open " + name); return }
+      var avail = r.tracks.filter(function(t) { return t.available }).map(function(t) { return t.path })
+      var missing = r.tracks.length - avail.length
+      if (!avail.length) {
+        flash(r.tracks.length ? "Nothing in " + name + " is available (drive not connected?)" : name + " is empty")
+        return
+      }
+      if (!playingPlaylist && hasTracks && index >= 0)
+        _folderContext = { folder: folder, tracks: tracks, order: order, pos: pos, index: index, positionMs: position }
+      playingPlaylist = r.name
+      folder = ""
+      tracks = avail
+      var start = startPath ? avail.indexOf(startPath) : -1
+      if (start < 0) start = shuffle ? Math.floor(Math.random() * avail.length) : 0
+      if (shuffle) {
+        var rest = folderOrder().filter(function(i) { return i !== start })
+        order = [start].concat(shuffled(rest))
+      } else {
+        order = folderOrder()
+      }
+      playAt(order.indexOf(start))
+      if (missing) flash(missing + (missing === 1 ? " track" : " tracks") + " in " + r.name + " not available right now")
+    })
+  }
+
+  // Back from a playlist to the folder spot it was started from.
+  function exitPlaylist() {
+    if (!playingPlaylist) return
+    var wasPlaying = playing
+    var ctx = _folderContext
+    playingPlaylist = ""
+    _folderContext = null
+    if (ctx && ctx.resumeOnly) {
+      // Saved before a restart: rescan the folder, then carry on there.
+      stop()
+      tracks = []
+      _resume = ctx.resumeOnly
+      _playAfterRestore = wasPlaying
+      openFolder(ctx.resumeOnly.folder, false)
+      _restoring = true    // after: openFolder clears it
+      return
+    }
+    if (!ctx) {
+      stop()
+      tracks = []
+      order = []
+      pos = -1
+      index = -1
+      folder = ""
+      return
+    }
+    folder = ctx.folder
+    tracks = ctx.tracks
+    order = ctx.order
+    if (wasPlaying) {
+      playAt(ctx.pos)
+      if (ctx.positionMs > 0) { _pendingSeekMs = ctx.positionMs; _posValue = ctx.positionMs }
+    } else {
+      stop()
+      pos = ctx.pos
+      index = ctx.index
+      _heldPositionMs = ctx.positionMs
+      _posValue = ctx.positionMs
+    }
+    requestNearbyMeta()
+  }
+
+  function togglePlaylist(name) {
+    if (playingPlaylist === name) exitPlaylist()
+    else playPlaylist(name, "")
+  }
+
+  // After a restart in playlist mode: load it, held at the saved spot.
+  function restorePlaylist(saved) {
+    _restoringPlaylist = true
+    playlistCommand(["read", saved.playlist], function(r) {
+      _restoringPlaylist = false
+      if (!r.tracks) { _resume = saved.folderResume || null; if (_resume) restoreIfPending(); return }
+      var avail = r.tracks.filter(function(t) { return t.available }).map(function(t) { return t.path })
+      var t = avail.indexOf(saved.track)
+      if (t < 0) return   // drive not there yet: tried again when the popup opens
+      playingPlaylist = r.name
+      folder = ""
+      tracks = avail
+      var o = saved.order
+      var valid = shuffle && o && o.length === avail.length && o.every(function(i) { return i >= 0 && i < avail.length })
+      order = valid ? o : folderOrder()
+      pos = order.indexOf(t)
+      index = t
+      _folderContext = saved.folderResume ? { resumeOnly: saved.folderResume } : null
+      _heldPositionMs = saved.positionMs || 0
+      _posValue = _heldPositionMs
+      requestNearbyMeta()
+    })
   }
 
   // ------------------------------------------------------------- analysis
@@ -606,7 +901,8 @@ Item {
   function applySettings(textValue) {
     var saved
     try { saved = JSON.parse(textValue || "{}") } catch (e) { saved = {} }
-    if (saved && saved.resume && saved.resume.folder && saved.resume.track) _resume = saved.resume
+    if (saved && saved.resume && (saved.resume.folder || saved.resume.playlist) && saved.resume.track) _resume = saved.resume
+    if (saved && typeof saved.highlightedPlaylist === "string") highlightedPlaylist = saved.highlightedPlaylist
     if (saved && typeof saved.volume === "number") setVolume(saved.volume)
     if (saved && typeof saved.shuffle === "boolean") setShuffle(saved.shuffle)
     if (saved && typeof saved.repeat === "string") setRepeat(saved.repeat)
@@ -625,18 +921,25 @@ Item {
   // Reopens the saved folder at the saved track. Called at startup and again
   // when the popup opens, in case the drive has been mounted since.
   function restoreIfPending() {
-    if (!_resume || hasTracks || scanning) return
+    if (!_resume || hasTracks || scanning || _restoringPlaylist) return
+    if (_resume.playlist) { restorePlaylist(_resume); return }
     openFolder(_resume.folder, false)
-    _restoring = true
+    _restoring = true    // after: openFolder clears it
   }
 
   function resumePoint() {
     if (!hasTracks || index < 0) return _resume
+    var ctx = _folderContext
     return {
       folder: folder,
+      playlist: playingPlaylist,
       track: tracks[index],
       positionMs: Math.round(position),
-      order: shuffle ? order : null
+      order: shuffle ? order : null,
+      // In playlist mode: the folder spot that switching it off returns to.
+      folderResume: !playingPlaylist || !ctx ? null
+        : ctx.resumeOnly ? ctx.resumeOnly
+        : { folder: ctx.folder, track: ctx.tracks[ctx.index], positionMs: ctx.positionMs, order: shuffle ? ctx.order : null }
     }
   }
 
@@ -644,7 +947,7 @@ Item {
   function finishRestore() {
     var saved = _resume
     _restoring = false
-    if (!hasTracks) { folder = ""; lastError = ""; return }  // drive not there yet
+    if (!hasTracks) { folder = ""; lastError = ""; _playAfterRestore = false; return }  // drive not there yet
     var t = tracks.indexOf(saved.track)
     var o = saved.order
     var valid = shuffle && o && o.length === tracks.length && o.every(function(i) { return i >= 0 && i < tracks.length })
@@ -656,6 +959,10 @@ Item {
     _heldPositionMs = saved.positionMs || 0
     _posValue = _heldPositionMs
     requestNearbyMeta()
+    if (_playAfterRestore) {
+      _playAfterRestore = false
+      resumeHeld()
+    }
   }
 
   // Preferences from an older settings file, waiting for the widget to move
@@ -676,6 +983,8 @@ Item {
   onRepeatChanged: if (_settingsLoaded) saveTimer.restart()
   onLevelLoudnessChanged: relevel()
   onIndexChanged: if (_settingsLoaded && !_restoring) saveTimer.restart()
+  onHighlightedPlaylistChanged: if (_settingsLoaded) saveTimer.restart()
+  onPlayingPlaylistChanged: if (_settingsLoaded) saveTimer.restart()
 
   // Keep the saved position roughly current while playing.
   Timer {
@@ -699,6 +1008,7 @@ Item {
     onExited: {
       var state = {
         volume: root.volume, shuffle: root.shuffle, repeat: root.repeat,
+        highlightedPlaylist: root.highlightedPlaylist,
         resume: root._restoring ? root._resume : root.resumePoint()
       }
       // Kept until the widget has moved them, so they can't be lost.

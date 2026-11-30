@@ -36,13 +36,60 @@ Panel {
   }
 
   property bool browsing: false
+
+  // ------------------------------------------------------------- playlists view
+  property bool showingPlaylists: false
+  property bool creatingPlaylist: false
+  property string renamingPlaylist: ""
+  property string confirmDelete: ""       // a playlist whose delete was clicked once
+  property string openedPlaylist: ""      // playlist whose tracks are shown
+  property bool editingText: false        // a name field has focus
+
+  function showPlaylists(on) {
+    showingPlaylists = on
+    creatingPlaylist = false
+    renamingPlaylist = ""
+    confirmDelete = ""
+    if (on) {
+      browsing = false
+      if (svc) svc.refreshPlaylists()
+      if (openedPlaylist && svc) svc.viewPlaylist(openedPlaylist)
+    }
+  }
+
+  function openPlaylist(name) {
+    openedPlaylist = name
+    if (svc) svc.viewPlaylist(name)
+  }
+
+  function startNewPlaylist() {
+    creatingPlaylist = true
+    Qt.callLater(function() { newPlaylistField.text = ""; newPlaylistField.forceActiveFocus() })
+  }
+
+  function trackTitle(path) {
+    var m = svc && svc.meta ? svc.meta[path] : null
+    return m && m.title ? m.title : String(path).split("/").pop().replace(/\.mp3$/i, "")
+  }
+
+  function trackArtist(path) {
+    var m = svc && svc.meta ? svc.meta[path] : null
+    return m && m.artist ? m.artist : ""
+  }
+
+  Timer {
+    id: confirmDeleteTimer
+    interval: 3000
+    onTriggered: root.confirmDelete = ""
+  }
   property string browsePath: browseRoot
 
   function open() {
     // Saved folder whose drive wasn't mounted at startup: try it again now.
     if (svc && !hasTracks) svc.restoreIfPending()
     awaitingRestore = svc !== null && svc.scanning && !hasTracks
-    browsing = !hasTracks && !awaitingRestore
+    showingPlaylists = false
+    browsing = !hasTracks && !awaitingRestore && !(svc && svc._restoringPlaylist)
     if (browsing) browsePath = browseRoot
     root.controller.show()
     if (browsing && svc) svc.ensureIndex(browseRoot)
@@ -118,7 +165,11 @@ Panel {
     Qt.callLater(function() { searchField.forceActiveFocus(); searchField.selectAll() })
   }
 
-  onBrowsingChanged: if (browsing && svc) svc.ensureIndex(browseRoot)
+  onBrowsingChanged: {
+    if (!browsing) return
+    showingPlaylists = false
+    if (svc) svc.ensureIndex(browseRoot)
+  }
 
   // The retried folder still isn't there: fall back to the browser.
   Connections {
@@ -161,7 +212,7 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      blocked: searchField.activeFocus
+      blocked: searchField.activeFocus || root.editingText
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
       onActivateRequested: if (!root.browsing && root.svc) root.svc.togglePlay()
@@ -209,6 +260,8 @@ Panel {
               elide: Text.ElideMiddle
               text: root.browsing ? root.browsePath
                 : root.svc && root.svc.notice ? root.svc.notice
+                : root.showingPlaylists ? "Playlists"
+                : root.svc && root.svc.playingPlaylist ? "Playlist · " + root.svc.playingPlaylist
                 : (root.svc && root.svc.folder ? root.svc.folder : "No folder selected")
               color: Qt.darker(root.fg, 1.6)
               font.family: root.fontFamily
@@ -229,6 +282,14 @@ Panel {
               visible: !root.browsing && root.svc !== null && root.svc.ejectable
               enabled: root.svc !== null && !root.svc.ejecting
               onClicked: root.svc.eject()
+            }
+            Button {
+              iconText: "󰲸"
+              tooltipText: root.showingPlaylists ? "Back to player" : "Playlists"
+              foreground: root.fg
+              selected: root.showingPlaylists
+              visible: !root.browsing
+              onClicked: root.showPlaylists(!root.showingPlaylists)
             }
             Button {
               iconText: "󰍉"
@@ -525,10 +586,381 @@ Panel {
           }
         }
 
+        // ---------------------------------------------------- playlists
+        Column {
+          id: playlistsView
+          visible: root.showingPlaylists && !root.browsing
+          width: parent.width
+          spacing: Style.space(8)
+
+          readonly property var view: root.svc && root.svc.playlistView && root.svc.playlistView.name === root.openedPlaylist
+            ? root.svc.playlistView : null
+
+          // Playlist list header, or the opened playlist's header.
+          Item {
+            width: parent.width
+            height: Math.max(plTitle.implicitHeight, newButton.implicitHeight)
+
+            Row {
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(6)
+
+              Button {
+                visible: root.openedPlaylist !== ""
+                iconText: "󰅁"
+                tooltipText: "All playlists"
+                foreground: root.fg
+                onClicked: root.openedPlaylist = ""
+              }
+              Text {
+                id: plTitle
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: root.openedPlaylist !== ""
+                  ? root.openedPlaylist.toUpperCase() + (playlistsView.view ? " · " + playlistsView.view.tracks.length : "")
+                  : "PLAYLISTS" + (root.svc && root.svc.playlists.length ? " · " + root.svc.playlists.length : "")
+                color: root.accent
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.letterSpacing: 1.2
+              }
+            }
+
+            Row {
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(4)
+
+              Button {
+                visible: root.openedPlaylist !== ""
+                iconText: root.svc && root.svc.playingPlaylist === root.openedPlaylist ? "󰓛" : "󰐊"
+                text: root.svc && root.svc.playingPlaylist === root.openedPlaylist ? "Stop playlist" : "Play"
+                foreground: root.fg
+                bordered: true
+                onClicked: root.svc.togglePlaylist(root.openedPlaylist)
+              }
+              Button {
+                id: newButton
+                visible: root.openedPlaylist === ""
+                iconText: "󰐒"
+                text: "New playlist"
+                foreground: root.fg
+                bordered: true
+                onClicked: root.startNewPlaylist()
+              }
+            }
+          }
+
+          TextField {
+            id: newPlaylistField
+            visible: root.creatingPlaylist && root.openedPlaylist === ""
+            width: parent.width
+            placeholderText: "Playlist name, then Enter"
+            foreground: root.fg
+            font.family: root.fontFamily
+            onActiveFocusChanged: root.editingText = activeFocus
+            Keys.onPressed: function(event) {
+              if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                if (text.trim() !== "") root.svc.createPlaylist(text.trim())
+                root.creatingPlaylist = false
+                event.accepted = true
+              } else if (event.key === Qt.Key_Escape) {
+                root.creatingPlaylist = false
+                event.accepted = true
+              }
+            }
+          }
+
+          Text {
+            width: parent.width
+            visible: text !== ""
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            text: root.svc ? root.svc.playlistError : ""
+            color: Commons.Color.urgent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+
+          BorderSurface {
+            width: parent.width
+            height: Style.space(330)
+            radius: Style.spacing.labelGap
+            color: "transparent"
+            borderSpec: Border.controlSpec("normal", root.fg, root.accent)
+
+            Text {
+              anchors.centerIn: parent
+              width: parent.width - Style.space(32)
+              horizontalAlignment: Text.AlignHCenter
+              wrapMode: Text.WordWrap
+              visible: root.openedPlaylist === "" ? (root.svc && root.svc.playlists.length === 0)
+                : (playlistsView.view !== null && playlistsView.view.tracks.length === 0)
+              text: root.openedPlaylist === ""
+                ? "No playlists yet.\nPress “New playlist”, then use 󰐒 in the player to add the track that's playing."
+                : "This playlist is empty.\nPlay some music and press 󰐒 in the player to add tracks."
+              color: Qt.darker(root.fg, 1.5)
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+
+            // The playlists.
+            ListView {
+              id: playlistList
+              anchors.fill: parent
+              anchors.margins: Style.space(4)
+              visible: root.openedPlaylist === ""
+              clip: true
+              spacing: Style.space(2)
+              boundsBehavior: Flickable.StopAtBounds
+              model: root.svc ? root.svc.playlists : []
+
+              delegate: Rectangle {
+                id: plRow
+                required property var modelData
+                readonly property string name: modelData.name
+                readonly property bool highlighted: root.svc && root.svc.highlightedPlaylist === name
+                readonly property bool isPlaying: root.svc && root.svc.playingPlaylist === name
+                readonly property bool renaming: root.renamingPlaylist === name
+
+                width: playlistList.width
+                height: Style.space(40)
+                radius: Style.spacing.labelGap
+                color: plMouse.containsMouse || plRow.hovered ? Style.selectedFillFor(root.fg, root.accent) : "transparent"
+                property bool hovered: false
+
+                MouseArea {
+                  id: plMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onContainsMouseChanged: plRow.hovered = containsMouse
+                  onClicked: if (!plRow.renaming) root.openPlaylist(plRow.name)
+                }
+
+                Row {
+                  anchors.left: parent.left
+                  anchors.leftMargin: Style.space(4)
+                  anchors.right: plActions.left
+                  anchors.rightMargin: Style.space(4)
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(6)
+
+                  Button {
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconText: plRow.highlighted ? "󰐾" : "󰐽"
+                    tooltipText: plRow.highlighted ? "Tracks are added to this playlist" : "Add tracks to this playlist"
+                    foreground: plRow.highlighted ? root.accent : root.fg
+                    onClicked: root.svc.highlightedPlaylist = plRow.name
+                    onHovered: function(h) { plRow.hovered = h || plMouse.containsMouse }
+                  }
+
+                  Column {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - Style.space(44)
+                    visible: !plRow.renaming
+                    spacing: Style.space(1)
+
+                    Text {
+                      width: parent.width
+                      textFormat: Text.PlainText
+                      elide: Text.ElideRight
+                      text: plRow.name
+                      color: plRow.isPlaying ? root.accent : root.fg
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.bodySmall
+                      font.bold: plRow.highlighted
+                    }
+                    Text {
+                      width: parent.width
+                      textFormat: Text.PlainText
+                      elide: Text.ElideRight
+                      text: plRow.modelData.count + (plRow.modelData.count === 1 ? " track" : " tracks")
+                        + (plRow.isPlaying ? " · playing" : "")
+                      color: Qt.darker(root.fg, 1.4)
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                    }
+                  }
+
+                  TextField {
+                    id: renameField
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - Style.space(44)
+                    visible: plRow.renaming
+                    foreground: root.fg
+                    font.family: root.fontFamily
+                    onVisibleChanged: if (visible) { text = plRow.name; forceActiveFocus(); selectAll() }
+                    onActiveFocusChanged: root.editingText = activeFocus
+                    Keys.onPressed: function(event) {
+                      if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        if (text.trim() !== "" && text.trim() !== plRow.name) root.svc.renamePlaylist(plRow.name, text.trim())
+                        root.renamingPlaylist = ""
+                        event.accepted = true
+                      } else if (event.key === Qt.Key_Escape) {
+                        root.renamingPlaylist = ""
+                        event.accepted = true
+                      }
+                    }
+                  }
+                }
+
+                Row {
+                  id: plActions
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(4)
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(2)
+
+                  Button {
+                    visible: plRow.hovered && !plRow.renaming
+                    iconText: "󰏫"
+                    tooltipText: "Rename"
+                    foreground: root.fg
+                    onClicked: root.renamingPlaylist = plRow.name
+                    onHovered: function(h) { plRow.hovered = h || plMouse.containsMouse }
+                  }
+                  Button {
+                    visible: (plRow.hovered || root.confirmDelete === plRow.name) && !plRow.renaming
+                    iconText: "󰆴"
+                    text: root.confirmDelete === plRow.name ? "Delete?" : ""
+                    tooltipText: root.confirmDelete === plRow.name ? "Click again to delete " + plRow.name : "Delete"
+                    foreground: root.confirmDelete === plRow.name ? Commons.Color.urgent : root.fg
+                    onClicked: {
+                      if (root.confirmDelete === plRow.name) {
+                        root.confirmDelete = ""
+                        root.svc.deletePlaylist(plRow.name)
+                      } else {
+                        root.confirmDelete = plRow.name
+                        confirmDeleteTimer.restart()
+                      }
+                    }
+                    onHovered: function(h) { plRow.hovered = h || plMouse.containsMouse }
+                  }
+                  Button {
+                    iconText: plRow.isPlaying ? "󰓛" : "󰐊"
+                    tooltipText: plRow.isPlaying ? "Stop the playlist and go back to the folder" : "Play " + plRow.name
+                    foreground: plRow.isPlaying ? root.accent : root.fg
+                    selected: plRow.isPlaying
+                    enabled: plRow.isPlaying || plRow.modelData.count > 0
+                    opacity: enabled ? 1 : 0.4
+                    onClicked: root.svc.togglePlaylist(plRow.name)
+                    onHovered: function(h) { plRow.hovered = h || plMouse.containsMouse }
+                  }
+                  Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "󰅂"
+                    color: Qt.darker(root.fg, 1.6)
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.body
+                  }
+                }
+              }
+            }
+
+            // The opened playlist's tracks.
+            ListView {
+              id: plTrackList
+              anchors.fill: parent
+              anchors.margins: Style.space(4)
+              visible: root.openedPlaylist !== ""
+              clip: true
+              spacing: Style.space(2)
+              boundsBehavior: Flickable.StopAtBounds
+              model: playlistsView.view ? playlistsView.view.tracks : []
+
+              delegate: Rectangle {
+                id: ptRow
+                required property var modelData
+                required property int index
+                readonly property string path: modelData.path
+                readonly property bool isCurrent: root.svc && root.svc.playingPlaylist === root.openedPlaylist
+                  && root.svc.index >= 0 && root.svc.tracks[root.svc.index] === path
+                property bool hovered: false
+
+                width: plTrackList.width
+                height: Style.space(36)
+                radius: Style.spacing.labelGap
+                color: ptRow.hovered ? Style.selectedFillFor(root.fg, root.accent) : "transparent"
+                opacity: modelData.available ? 1 : 0.45
+
+                MouseArea {
+                  id: ptMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: ptRow.modelData.available ? Qt.PointingHandCursor : Qt.ArrowCursor
+                  onContainsMouseChanged: ptRow.hovered = containsMouse
+                  onClicked: if (ptRow.modelData.available) root.svc.playPlaylist(root.openedPlaylist, ptRow.path)
+                }
+
+                Row {
+                  anchors.left: parent.left
+                  anchors.right: ptRemove.left
+                  anchors.leftMargin: Style.space(8)
+                  anchors.rightMargin: Style.space(4)
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(10)
+
+                  Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Style.space(22)
+                    horizontalAlignment: Text.AlignRight
+                    textFormat: Text.PlainText
+                    text: ptRow.isCurrent ? "󰐊" : String(ptRow.index + 1)
+                    color: ptRow.isCurrent ? root.accent : Qt.darker(root.fg, 1.6)
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                  Column {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - Style.space(32)
+                    spacing: Style.space(1)
+
+                    Text {
+                      width: parent.width
+                      textFormat: Text.PlainText
+                      elide: Text.ElideRight
+                      text: root.trackTitle(ptRow.path)
+                      color: ptRow.isCurrent ? root.accent : root.fg
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.bodySmall
+                      font.bold: ptRow.isCurrent
+                    }
+                    Text {
+                      width: parent.width
+                      textFormat: Text.PlainText
+                      elide: Text.ElideRight
+                      text: ptRow.modelData.available ? root.trackArtist(ptRow.path) : "Not available (drive not connected?)"
+                      visible: text !== ""
+                      color: Qt.darker(root.fg, 1.4)
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                    }
+                  }
+                }
+
+                Button {
+                  id: ptRemove
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(4)
+                  anchors.verticalCenter: parent.verticalCenter
+                  visible: ptRow.hovered
+                  iconText: "󰅖"
+                  tooltipText: "Remove from " + root.openedPlaylist
+                  foreground: root.fg
+                  onClicked: root.svc.removeFromPlaylist(root.openedPlaylist, ptRow.index)
+                  onHovered: function(h) { ptRow.hovered = h || ptMouse.containsMouse }
+                }
+              }
+            }
+          }
+        }
+
         // ---------------------------------------------------- now playing
         Column {
           id: playerView
-          visible: !root.browsing
+          visible: !root.browsing && !root.showingPlaylists
           width: parent.width
           spacing: Style.space(12)
 
@@ -713,6 +1145,19 @@ Panel {
                 enabled: root.svc !== null
                 opacity: enabled ? 1 : 0.4
                 onClicked: root.svc.cycleRepeat()
+              }
+              Button {
+                iconText: "󰐒"
+                tooltipText: root.svc && root.svc.highlightedPlaylist
+                  ? "Add this track to " + root.svc.highlightedPlaylist
+                  : "Add to a playlist (create one first)"
+                foreground: root.fg
+                enabled: root.current !== null
+                opacity: enabled ? 1 : 0.4
+                onClicked: {
+                  if (root.svc.highlightedPlaylist) root.svc.addCurrentToPlaylist()
+                  else { root.showPlaylists(true); root.startNewPlaylist() }
+                }
               }
             }
 

@@ -33,7 +33,8 @@ background helpers, and `udisksctl`, `findmnt`, `lsblk` and `fuser` for the
 eject button. No privileges are needed: everything runs as you, reads
 only the folders you browse or search (by default the drives mounted under
 `/run/media/$USER`; open a USB drive in the file manager once to mount it),
-and writes only to `~/.cache/usb-player` and `~/.local/state/usb-player`.
+and writes only to `~/.cache/usb-player`, `~/.local/state/usb-player` and
+`~/.local/share/usb-player` (playlists).
 
 Titles, artists and artwork come from the mp3 tags when present. Search works
 on folder and file names (fast on libraries of 200k+ tracks), so it suits
@@ -72,6 +73,18 @@ libraries organised as `Artist - Album/NN. Artist - Title.mp3`.
   `~/.cache/usb-player/index.tsv` and is rebuilt when it is a day old or the
   folders directly under `rootPath` change (e.g. a drive is plugged in);
   `omarchy-shell usbplayer reindex` forces it.
+- Playlists: the playlists button in the popup header opens the Playlists
+  view: create, rename and delete playlists, and pick the **highlighted** one
+  (the dot), which the + button beside shuffle and repeat adds the playing
+  track to. Open a playlist to see its tracks, remove tracks, or click one to
+  play the playlist from there. Each playlist's ▶/■ toggles playing it: on
+  saves your place in the folder and switches to the playlist (shuffle and
+  repeat apply); off goes back to that place, still playing if it was.
+  Opening a folder or a search result also leaves the playlist. Tracks on a
+  drive that isn't connected are skipped (and kept in the playlist). Playlists
+  are standard `.m3u8` files in `~/.local/share/usb-player/playlists`, so other
+  players can open them; playlist mode and the highlighted playlist survive
+  restarts.
 - Shuffle: turning it on keeps what has already played as history and shuffles
   the rest; turning it off carries on in folder order from the current track.
   It stays on for folders opened afterwards, and across restarts.
@@ -155,6 +168,10 @@ Set in Omarchy's settings for the widget, or inline on its entry in
 
 ```bash
 omarchy-shell usbplayer toggle | next | previous | stop | eject | shuffle
+omarchy-shell usbplayer playlists                     # JSON: playlists, highlighted, playing
+omarchy-shell usbplayer playlistCreate "Road Trip" | playlistHighlight "Road Trip"
+omarchy-shell usbplayer playlistAdd                   # the playing track into the highlighted playlist
+omarchy-shell usbplayer playlistPlay "Road Trip" | playlistStop
 omarchy-shell usbplayer visualizer bars | scope | matrix | dots | helix | stars | cloud | vector | cycle
 omarchy-shell usbplayer repeat off | all | one | cycle
 omarchy-shell usbplayer crossfade 5
@@ -164,7 +181,7 @@ omarchy-shell usbplayer volume 60          # percent
 omarchy-shell usbplayer search "zz top"    # then: results, playResult 0
 omarchy-shell shell summon io.github.buddymoots.usb-mp3-player '{}'   # open the popup
 omarchy-shell shell hide io.github.buddymoots.usb-mp3-player           # close it
-omarchy-shell io.github.buddymoots.usb-mp3-player toggle | search "text"  # e.g. a key straight into search
+omarchy-shell io.github.buddymoots.usb-mp3-player toggle | search "text" | playlists
 omarchy-shell usbplayer open "$HOME/Music/Some Album"   # any folder
 omarchy-shell usbplayer status
 ```
@@ -174,6 +191,7 @@ omarchy-shell usbplayer status
 ```bash
 omarchy plugin remove io.github.buddymoots.usb-mp3-player
 rm -rf ~/.local/state/usb-player ~/.cache/usb-player   # optional: playback state and cache
+rm -rf ~/.local/share/usb-player                       # optional: your playlists
 ```
 
 ## Development

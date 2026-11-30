@@ -47,6 +47,12 @@ BarWidget {
     if (panelLoader.item) panelLoader.item.closeForPopoutSwitch()
   }
 
+  function openPlaylists() {
+    if (!panelLoader.item) return
+    if (!opened) panelLoader.item.open()
+    panelLoader.item.showPlaylists(true)
+  }
+
   function openSearch(text) {
     if (!panelLoader.item) return
     panelLoader.item.openSearch()
@@ -195,7 +201,7 @@ BarWidget {
     }
   }
 
-  // omarchy-shell io.github.buddymoots.usb-mp3-player <open|close|toggle|show|hide|search <text>>.
+  // omarchy-shell io.github.buddymoots.usb-mp3-player <open|close|toggle|show|hide|search <text>|playlists>.
   // `omarchy-shell shell summon io.github.buddymoots.usb-mp3-player` opens it too, but summon
   // can't pass text, so search (e.g. a keybinding straight into search) is
   // here. Only the bar on the first screen answers, so multi-monitor setups
@@ -210,6 +216,7 @@ BarWidget {
     function hide(): void { root.close() }
     function toggle(): void { root.togglePanel() }
     function search(text: string): void { root.openSearch(text) }
+    function playlists(): void { root.openPlaylists() }
   }
 
   // ------------------------------------------------------------- artwork colours
