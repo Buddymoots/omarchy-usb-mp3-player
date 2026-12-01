@@ -153,6 +153,12 @@ libraries organised as `Artist - Album/NN. Artist - Title.mp3`.
 
   All but bars are drawn on a Canvas at 30 fps, only while the popup is open
   and something is playing.
+- Artwork colours across the popup: its accent (captions such as TRACK 3 OF
+  12 and UP NEXT, the progress, volume and crossfade sliders, selected
+  buttons, switches, text fields, list borders and the popup's own border)
+  follows the album art, blending over when the album changes. Tracks without
+  artwork, or covers without real colour, use your theme's accent. Turn it off
+  with **Artwork colours** in the widget's settings (`artworkColours`).
 - Visualizer colours come from the artwork: the most vivid colour on the cover
   sweeping into the most vivid one of a different hue, adjusted to stand out in
   dark and light themes, blending over when the album changes. Covers without
@@ -180,6 +186,7 @@ Set in Omarchy's settings for the widget, or inline on its entry in
 | `crossfadeSec` | `5` | overlap between tracks, 0 to 12 (0 = off) |
 | `skipSilence` | `true` | skip silence at the start and end of tracks |
 | `levelLoudness` | `true` | play tracks at about the same loudness |
+| `artworkColours` | `true` | colour the popup from the album art |
 | `visualizerStyle` | `bars` | `bars`, `scope`, `matrix`, `dots`, `helix`, `stars`, `cloud` or `vector` |
 
 ## Keybindings / scripting

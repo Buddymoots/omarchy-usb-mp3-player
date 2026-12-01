@@ -28,7 +28,14 @@ Panel {
   readonly property var levels: svc ? svc.levels : []
   readonly property string browseRoot: hostWidget ? hostWidget.browseRoot : "/run/media"
   readonly property color fg: bar ? bar.foreground : Commons.Color.foreground
-  readonly property color accent: Commons.Color.accent
+  // Artwork colours: the popup's accent follows the album art (the same
+  // colour as the visualizer, blending over when the album changes) unless
+  // "artworkColours" is turned off in the widget's settings.
+  readonly property bool artColours: {
+    var v = hostWidget ? hostWidget.setting("artworkColours", true) : true
+    return v !== false && v !== "false"
+  }
+  readonly property color accent: artColours && hostWidget ? hostWidget.vizColorA : Commons.Color.accent
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
   function barColor(i, n) {
@@ -205,6 +212,10 @@ Panel {
     owner: root.barIdentity
     open: root.opened
     focusTarget: root.browsing ? searchField : keyCatcher
+    borderSpec: {
+      var themed = Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
+      return root.artColours ? { color: root.accent, widths: themed.widths, gradient: null } : themed
+    }
     contentWidth: popup.fittedContentWidth(Style.space(440))
     contentHeight: popup.fittedContentHeight(column.implicitHeight)
 
@@ -276,6 +287,7 @@ Panel {
             spacing: Style.space(4)
 
             Button {
+              accent: root.accent
               iconText: "\uf052"   // eject
               tooltipText: "Eject drive: stop, unmount and power it off so it can be unplugged"
               foreground: root.fg
@@ -284,6 +296,7 @@ Panel {
               onClicked: root.svc.eject()
             }
             Button {
+              accent: root.accent
               iconText: "󰲸"
               tooltipText: root.showingPlaylists ? "Back to player" : "Playlists"
               foreground: root.fg
@@ -292,6 +305,7 @@ Panel {
               onClicked: root.showPlaylists(!root.showingPlaylists)
             }
             Button {
+              accent: root.accent
               iconText: "\uf0d0"   // wand
               tooltipText: "Surprise me: play a random album you've never played"
               foreground: root.fg
@@ -301,6 +315,7 @@ Panel {
               onClicked: { root.showingPlaylists = false; root.svc.surprise() }
             }
             Button {
+              accent: root.accent
               iconText: "󰍉"
               tooltipText: "Search all drives"
               foreground: root.fg
@@ -308,6 +323,7 @@ Panel {
               onClicked: root.openSearch()
             }
             Button {
+              accent: root.accent
               iconText: root.browsing ? "󰎆" : "󰉋"
               tooltipText: root.browsing ? "Back to player" : "Choose folder"
               foreground: root.fg
@@ -339,6 +355,7 @@ Panel {
           }
 
           TextField {
+            accent: root.accent
             id: searchField
             width: parent.width
             placeholderText: "󰍉  Search all drives: artist, album or song"
@@ -393,6 +410,7 @@ Panel {
             visible: !root.searchActive
 
             Button {
+              accent: root.accent
               iconText: "󰁝"
               tooltipText: "Up"
               foreground: root.fg
@@ -401,12 +419,14 @@ Panel {
               onClicked: root.browsePath = root.parentOf(root.browsePath)
             }
             Button {
+              accent: root.accent
               iconText: "󱊟"
               tooltipText: "USB drives"
               foreground: root.fg
               onClicked: root.browsePath = root.browseRoot
             }
             Button {
+              accent: root.accent
               text: "Play this folder"
               iconText: "󰐊"
               foreground: root.fg
@@ -578,6 +598,7 @@ Panel {
                 }
 
                 Button {
+                  accent: root.accent
                   id: rowPlay
                   anchors.right: parent.right
                   anchors.verticalCenter: parent.verticalCenter
@@ -616,6 +637,7 @@ Panel {
               spacing: Style.space(6)
 
               Button {
+                accent: root.accent
                 visible: root.openedPlaylist !== ""
                 iconText: "󰅁"
                 tooltipText: "All playlists"
@@ -642,6 +664,7 @@ Panel {
               spacing: Style.space(4)
 
               Button {
+                accent: root.accent
                 visible: root.openedPlaylist !== ""
                 iconText: root.svc && root.svc.playingPlaylist === root.openedPlaylist ? "󰓛" : "󰐊"
                 text: root.svc && root.svc.playingPlaylist === root.openedPlaylist ? "Stop playlist" : "Play"
@@ -650,6 +673,7 @@ Panel {
                 onClicked: root.svc.togglePlaylist(root.openedPlaylist)
               }
               Button {
+                accent: root.accent
                 id: newButton
                 visible: root.openedPlaylist === ""
                 iconText: "󰐒"
@@ -662,6 +686,7 @@ Panel {
           }
 
           TextField {
+            accent: root.accent
             id: newPlaylistField
             visible: root.creatingPlaylist && root.openedPlaylist === ""
             width: parent.width
@@ -757,6 +782,7 @@ Panel {
                   spacing: Style.space(6)
 
                   Button {
+                    accent: root.accent
                     anchors.verticalCenter: parent.verticalCenter
                     iconText: plRow.highlighted ? "󰐾" : "󰐽"
                     tooltipText: plRow.highlighted ? "Tracks are added to this playlist" : "Add tracks to this playlist"
@@ -794,6 +820,7 @@ Panel {
                   }
 
                   TextField {
+                    accent: root.accent
                     id: renameField
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width - Style.space(44)
@@ -823,6 +850,7 @@ Panel {
                   spacing: Style.space(2)
 
                   Button {
+                    accent: root.accent
                     visible: plRow.hovered && !plRow.renaming
                     iconText: "󰏫"
                     tooltipText: "Rename"
@@ -831,6 +859,7 @@ Panel {
                     onHovered: function(h) { plRow.hovered = h || plMouse.containsMouse }
                   }
                   Button {
+                    accent: root.accent
                     visible: (plRow.hovered || root.confirmDelete === plRow.name) && !plRow.renaming
                     iconText: "󰆴"
                     text: root.confirmDelete === plRow.name ? "Delete?" : ""
@@ -848,6 +877,7 @@ Panel {
                     onHovered: function(h) { plRow.hovered = h || plMouse.containsMouse }
                   }
                   Button {
+                    accent: root.accent
                     iconText: plRow.isPlaying ? "󰓛" : "󰐊"
                     tooltipText: plRow.isPlaying ? "Stop the playlist and go back to the folder" : "Play " + plRow.name
                     foreground: plRow.isPlaying ? root.accent : root.fg
@@ -950,6 +980,7 @@ Panel {
                 }
 
                 Button {
+                  accent: root.accent
                   id: ptRemove
                   anchors.right: parent.right
                   anchors.rightMargin: Style.space(4)
@@ -1093,6 +1124,9 @@ Panel {
             spacing: Style.space(2)
 
             PanelSlider {
+              trackColor: Style.selectedFillFor(root.fg, root.accent)
+              fillColor: root.accent
+              knobColor: Qt.lighter(root.accent, 1.25)
               id: progress
               bar: root.bar
               width: parent.width
@@ -1137,6 +1171,7 @@ Panel {
               spacing: Style.space(2)
 
               Button {
+                accent: root.accent
                 iconText: root.svc && root.svc.shuffle ? "󰒝" : "󰒞"
                 tooltipText: root.svc && root.svc.shuffle ? "Shuffle on" : "Shuffle off"
                 foreground: root.fg
@@ -1146,6 +1181,7 @@ Panel {
                 onClicked: root.svc.toggleShuffle()
               }
               Button {
+                accent: root.accent
                 readonly property string mode: root.svc ? root.svc.repeat : "off"
                 iconText: mode === "one" ? "󰑘" : mode === "all" ? "󰑖" : "󰑗"
                 tooltipText: mode === "one" ? "Repeat this track" : mode === "all" ? "Repeat all" : "Repeat off"
@@ -1156,6 +1192,7 @@ Panel {
                 onClicked: root.svc.cycleRepeat()
               }
               Button {
+                accent: root.accent
                 iconText: "󰐒"
                 tooltipText: root.svc && root.svc.highlightedPlaylist
                   ? "Add this track to " + root.svc.highlightedPlaylist
@@ -1176,6 +1213,7 @@ Panel {
               spacing: Style.space(8)
 
               Button {
+                accent: root.accent
                 iconText: "󰒮"
                 tooltipText: "Previous"
                 foreground: root.fg
@@ -1184,6 +1222,7 @@ Panel {
                 onClicked: root.svc.previous()
               }
               Button {
+                accent: root.accent
                 iconText: root.playing ? "󰏤" : "󰐊"
                 tooltipText: root.playing ? "Pause" : "Play"
                 foreground: root.fg
@@ -1195,6 +1234,7 @@ Panel {
                 onClicked: root.svc.togglePlay()
               }
               Button {
+                accent: root.accent
                 iconText: "󰓛"
                 tooltipText: "Stop"
                 foreground: root.fg
@@ -1203,6 +1243,7 @@ Panel {
                 onClicked: root.svc.stop()
               }
               Button {
+                accent: root.accent
                 iconText: "󰒭"
                 tooltipText: "Next"
                 foreground: root.fg
@@ -1224,6 +1265,9 @@ Panel {
                 font.pixelSize: Style.font.body
               }
               PanelSlider {
+                trackColor: Style.selectedFillFor(root.fg, root.accent)
+                fillColor: root.accent
+                knobColor: Qt.lighter(root.accent, 1.25)
                 anchors.verticalCenter: parent.verticalCenter
                 bar: root.bar
                 width: Style.space(60)
@@ -1257,6 +1301,9 @@ Panel {
             }
 
             PanelSlider {
+              trackColor: Style.selectedFillFor(root.fg, root.accent)
+              fillColor: root.accent
+              knobColor: Qt.lighter(root.accent, 1.25)
               id: fadeSlider
               anchors.left: fadeLabel.right
               anchors.leftMargin: Style.space(12)

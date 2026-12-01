@@ -26,7 +26,8 @@
       "crossfadeSec": 5,
       "skipSilence": true,
       "levelLoudness": true,
-      "visualizerStyle": "bars"
+      "visualizerStyle": "bars",
+      "artworkColours": true
     },
     "schema": [
       {
@@ -76,6 +77,13 @@
         ],
         "defaultValue": "bars",
         "description": "bars, scope (a single-line oscilloscope), matrix (LED dot matrix), dots (a rotating ring of dots), helix (a twisting double helix of dots), stars (a starfield), cloud (a point-cloud terrain) or vector (a 3D wireframe terrain). Click the visualizer to cycle."
+      },
+      {
+        "key": "artworkColours",
+        "type": "boolean",
+        "label": "Artwork colours",
+        "defaultValue": true,
+        "description": "Colour the popup (accents, sliders, progress bar, buttons, border) from the album art. Off uses your theme's colours."
       }
     ]
   }
