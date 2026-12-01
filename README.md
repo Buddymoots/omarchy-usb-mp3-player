@@ -44,6 +44,8 @@ libraries organised as `Artist - Album/NN. Artist - Title.mp3`.
 ## Features
 
 - Bar widget: 󰎆 glyph, mini spectrum and the track title (scrolling when it is too long).
+  A thin progress line under the title shows how far through the track you
+  are (in the artwork colour; hidden while the popup is open).
   Left click opens the player, middle click plays/pauses, scroll skips tracks.
 - Popup: folder browser (starting at `rootPath`, your USB drives by default, with
   Up going anywhere on the file system), artwork, title/artist/album,

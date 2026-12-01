@@ -392,6 +392,33 @@ BarWidget {
     }
   }
 
+  // A thin progress line under the title: how far through the track you
+  // are, without opening the popup (hidden while it's open, since it has
+  // its own). Faint track, filled in the artwork colour.
+  Item {
+    id: progressLine
+    readonly property real fraction: root.svc && root.svc.duration > 0
+      ? Math.max(0, Math.min(1, root.svc.position / root.svc.duration)) : 0
+    x: row.x + scrollClip.x
+    y: row.y + scrollClip.y + scrollClip.height + Math.max(1, Style.space(1))
+    width: scrollClip.width
+    height: Math.max(2, Style.space(2))
+    visible: scrollClip.visible && root.svc !== null && root.svc.duration > 0 && !root.opened
+
+    Rectangle {
+      anchors.fill: parent
+      radius: height / 2
+      color: root.fg
+      opacity: 0.15
+    }
+    Rectangle {
+      width: parent.width * progressLine.fraction
+      height: parent.height
+      radius: height / 2
+      color: root.vizColorA
+    }
+  }
+
   MouseArea {
     anchors.fill: parent
     hoverEnabled: true

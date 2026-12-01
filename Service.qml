@@ -90,7 +90,10 @@ Item {
   readonly property bool loaded: String(player.source) !== ""
   property real _heldPositionMs: 0
   readonly property real position: loaded ? player.position : _heldPositionMs
-  readonly property real duration: loaded ? player.duration : heldDurationMs()
+  readonly property real duration: loaded ? player.duration : (_analysisVersion, heldDurationMs())
+  // Bumped when a track's analysis arrives, so a held track's length (taken
+  // from it before the file is loaded) updates.
+  property int _analysisVersion: 0
   // Shown in the popup header after an eject, until something else happens.
   property string notice: ""
   property real volume: 0.8
@@ -1037,6 +1040,7 @@ Item {
     try { a = JSON.parse(line) } catch (e) { return }
     if (!a || !a.path || !(a.durationMs > 0)) return
     _analysis[a.path] = a
+    _analysisVersion++
     // A deck already playing this track picks up its level now, and skips
     // the lead-in if it is still in it.
     var decks = [deckA, deckB]
