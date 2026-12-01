@@ -406,7 +406,12 @@ Item {
 
   function seek(ms) {
     if (!loaded) { _heldPositionMs = Math.max(0, ms); return }
-    if (player.seekable) player.position = Math.max(0, Math.min(ms, player.duration))
+    if (!player.seekable) return
+    var to = Math.max(0, Math.min(ms, player.duration))
+    player.position = to
+    // Tell media clients straight away, with where it's going: the player
+    // reports its new position a moment later.
+    mprisSend(true, to)
   }
 
   function setCrossfade(ms) {
@@ -494,6 +499,7 @@ Item {
     function previous(): void { root.previous() }
     function stop(): void { root.stop() }
     function eject(): void { root.eject() }
+    function mpris(): string { return JSON.stringify({ running: mprisProc.running, last: JSON.parse(root._mprisLast || "null") }) }
     function playlists(): string {
       return JSON.stringify({ playlists: root.playlists, highlighted: root.highlightedPlaylist,
         playing: root.playingPlaylist, view: root.playlistView })
@@ -545,6 +551,113 @@ Item {
         error: root.lastError, loaded: root.loaded, notice: root.notice, ejectable: root.ejectable,
       })
     }
+  }
+
+  // ------------------------------------------------------------- MPRIS
+
+  // bin/mpris publishes the player on the session bus as an MPRIS player, so
+  // media keys (via Omarchy's media service), lock screens and playerctl can
+  // see and control it. State goes to it on stdin, commands come back on
+  // stdout; it exits when the shell (and so its stdin) goes away.
+  readonly property string pluginId: "io.github.buddymoots.usb-mp3-player"
+  property string _mprisLast: ""
+  property int _mprisTrack: 0       // bumped per track, for unique track ids
+  property int _mprisRestarts: 0
+
+  // Anything a media client shows; a change sends the state (debounced).
+  readonly property var _mprisWatch: [playing, paused, loaded, index, current, shuffle, repeat,
+    volume, duration, hasTracks, _heldPositionMs > 0]
+  on_MprisWatchChanged: mprisTimer.restart()
+
+  // atMs: the position to report, when the player hasn't caught up yet.
+  function mprisSend(seeked, atMs) {
+    if (!mprisProc.running) return
+    var info = current
+    var has = hasTracks && info !== null
+    var status = playing ? "Playing"
+      : loaded && paused ? "Paused"
+      : has && !loaded && _heldPositionMs > 0 ? "Paused"
+      : "Stopped"
+    var state = {
+      status: status,
+      title: has ? info.title : "",
+      artist: has ? info.artist : "",
+      album: has ? info.album : "",
+      art: has ? info.art : "",
+      url: has ? fileUrl(info.path) : "",
+      trackId: has ? "/org/mpris/MediaPlayer2/track/t" + _mprisTrack : "/org/mpris/MediaPlayer2/TrackList/NoTrack",
+      lengthUs: Math.round(duration * 1000),
+      positionUs: Math.round((atMs !== undefined ? atMs : position) * 1000),
+      canNext: nextPos() >= 0,
+      canPrev: hasTracks && index >= 0,
+      canPlay: hasTracks,
+      shuffle: shuffle,
+      loop: repeat === "one" ? "Track" : repeat === "all" ? "Playlist" : "None",
+      volume: volume
+    }
+    if (seeked) state.seeked = true
+    _mprisLast = JSON.stringify(state)
+    mprisProc.write(_mprisLast + "\n")
+  }
+
+  function mprisCommand(line) {
+    var c
+    try { c = JSON.parse(line) } catch (e) { return }
+    if (c.cmd === "play") { if (!playing) togglePlay() }
+    else if (c.cmd === "pause") { if (playing) togglePlay() }
+    else if (c.cmd === "playPause") togglePlay()
+    else if (c.cmd === "stop") stop()
+    else if (c.cmd === "next") next()
+    else if (c.cmd === "previous") previous()
+    else if (c.cmd === "seekBy") seek(position + Number(c.us) / 1000)
+    else if (c.cmd === "seekTo") seek(Number(c.us) / 1000)
+    else if (c.cmd === "volume") setVolume(Number(c.value))
+    else if (c.cmd === "shuffle") setShuffle(c.value === true)
+    else if (c.cmd === "loop") setRepeat(c.value === "Track" ? "one" : c.value === "Playlist" ? "all" : "off")
+    else if (c.cmd === "raise") { if (shell && typeof shell.summon === "function") shell.summon(pluginId, "{}") }
+    else if (c.cmd === "open") openUri(String(c.uri || ""))
+  }
+
+  // A file or folder handed over by another app: play the folder (from the
+  // file if one was given).
+  function openUri(uri) {
+    var path = localPath(uri)
+    if (!path) return
+    if (/\.mp3$/i.test(path)) openFolder(path.substring(0, path.lastIndexOf("/")) || "/", true, path)
+    else openFolder(path, true)
+  }
+
+  Timer {
+    id: mprisTimer
+    interval: 150
+    onTriggered: root.mprisSend(false)
+  }
+
+  // Keeps clients' progress bars honest while playing.
+  Timer {
+    interval: 5000
+    repeat: true
+    running: root.playing
+    onTriggered: root.mprisSend(false)
+  }
+
+  Process {
+    id: mprisProc
+    command: ["setpriv", "--pdeathsig", "TERM", "python3", "-I", root.binDir + "/mpris"]
+    running: true
+    stdinEnabled: true
+    stdout: SplitParser {
+      onRead: function(line) { root.mprisCommand(line) }
+    }
+    onRunningChanged: if (running) mprisTimer.restart()
+    // If it dies, bring it back, but don't loop forever if it can't start.
+    onExited: if (root._mprisRestarts++ < 5) mprisRestart.restart()
+  }
+
+  Timer {
+    id: mprisRestart
+    interval: 3000
+    onTriggered: mprisProc.running = true
   }
 
   // ------------------------------------------------------------- playlists
@@ -982,7 +1095,10 @@ Item {
   onShuffleChanged: if (_settingsLoaded) saveTimer.restart()
   onRepeatChanged: if (_settingsLoaded) saveTimer.restart()
   onLevelLoudnessChanged: relevel()
-  onIndexChanged: if (_settingsLoaded && !_restoring) saveTimer.restart()
+  onIndexChanged: {
+    _mprisTrack++
+    if (_settingsLoaded && !_restoring) saveTimer.restart()
+  }
   onHighlightedPlaylistChanged: if (_settingsLoaded) saveTimer.restart()
   onPlayingPlaylistChanged: if (_settingsLoaded) saveTimer.restart()
 
@@ -1251,7 +1367,12 @@ Item {
       var expected = root.playbackMs()
       root._posValue = player.position
       root._posStamp = Date.now()
-      if (Math.abs(player.position - expected) > 1500) root.startSpectrum()
+      if (Math.abs(player.position - expected) > 1500) {
+        root.startSpectrum()
+        // A seek (or a restart) is a Seeked signal. The position property's
+        // binding may not have caught up inside this handler yet.
+        root.mprisSend(true, player.position)
+      }
 
       // Start the next track early so the two overlap, timed from where the
       // music ends rather than the file. Short tracks overlap for at most a

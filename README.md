@@ -27,7 +27,8 @@ settings for the widget (or `"rootPath": "/home/you/Music"` on its
 
 ## Requirements
 
-`ffmpeg` (ffmpeg/ffprobe), `jq`, `python3` (standard library only),
+`ffmpeg` (ffmpeg/ffprobe), `jq`, `python3` (standard library, plus PyGObject
+for the MPRIS media-key support),
 `qt6-multimedia`, and `setpriv`/`nice` (util-linux/coreutils) for the
 background helpers, and `udisksctl`, `findmnt`, `lsblk` and `fuser` for the
 eject button. No privileges are needed: everything runs as you, reads
@@ -73,6 +74,14 @@ libraries organised as `Artist - Album/NN. Artist - Title.mp3`.
   `~/.cache/usb-player/index.tsv` and is rebuilt when it is a day old or the
   folders directly under `rootPath` change (e.g. a drive is plugged in);
   `omarchy-shell usbplayer reindex` forces it.
+- Media keys (MPRIS): the player publishes itself on the session bus as an
+  MPRIS media player (`org.mpris.MediaPlayer2.usbmp3player`, via `bin/mpris`),
+  so your keyboard's play/pause, next and previous keys (Omarchy binds them to
+  its media service, which drives the active MPRIS player), Omarchy's media
+  controls and on-screen display, lock screens, Bluetooth headset buttons and
+  `playerctl` all work with it. It reports the track, artist, album, artwork,
+  length and position, and accepts play, pause, stop, next, previous, seeking,
+  volume, shuffle and repeat; "raise" opens the popup.
 - Playlists: the playlists button in the popup header opens the Playlists
   view: create, rename and delete playlists, and pick the **highlighted** one
   (the dot), which the + button beside shuffle and repeat adds the playing
@@ -168,6 +177,7 @@ Set in Omarchy's settings for the widget, or inline on its entry in
 
 ```bash
 omarchy-shell usbplayer toggle | next | previous | stop | eject | shuffle
+omarchy-shell usbplayer mpris                         # JSON: the state last sent to media clients
 omarchy-shell usbplayer playlists                     # JSON: playlists, highlighted, playing
 omarchy-shell usbplayer playlistCreate "Road Trip" | playlistHighlight "Road Trip"
 omarchy-shell usbplayer playlistAdd                   # the playing track into the highlighted playlist

@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Usage: mpris
+
+Publishes the player on the session bus as an MPRIS media player
+(org.mpris.MediaPlayer2.usbmp3player), so media keys, Omarchy's media
+controls, lock screens and playerctl can see and control it.
+
+The shell side writes the player's state to stdin as JSON lines:
+  {"status": "Playing"|"Paused"|"Stopped", "title", "artist", "album", "art",
+   "url", "trackId", "lengthUs", "positionUs", "seeked", "canNext", "canPrev",
+   "canPlay", "shuffle", "loop": "None"|"Track"|"Playlist", "volume"}
+and reads commands from stdout as JSON lines:
+  {"cmd": "play"|"pause"|"playPause"|"stop"|"next"|"previous"|"raise"}
+  {"cmd": "seekTo", "us": N}  {"cmd": "seekBy", "us": N}  {"cmd": "open", "uri": U}
+  {"cmd": "volume", "value": D}  {"cmd": "shuffle", "value": B}  {"cmd": "loop", "value": S}
+It exits when stdin closes (the shell went away).
+"""
+import json
+import sys
+import time
+
+import gi
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib  # noqa: E402
+
+BUS_NAME = "org.mpris.MediaPlayer2.usbmp3player"
+PATH = "/org/mpris/MediaPlayer2"
+ROOT_IFACE = "org.mpris.MediaPlayer2"
+PLAYER_IFACE = "org.mpris.MediaPlayer2.Player"
+NO_TRACK = "/org/mpris/MediaPlayer2/TrackList/NoTrack"
+
+XML = """
+<node>
+  <interface name="org.mpris.MediaPlayer2">
+    <method name="Raise"/>
+    <method name="Quit"/>
+    <property name="CanQuit" type="b" access="read"/>
+    <property name="CanRaise" type="b" access="read"/>
+    <property name="HasTrackList" type="b" access="read"/>
+    <property name="Identity" type="s" access="read"/>
+    <property name="SupportedUriSchemes" type="as" access="read"/>
+    <property name="SupportedMimeTypes" type="as" access="read"/>
+  </interface>
+  <interface name="org.mpris.MediaPlayer2.Player">
+    <method name="Next"/>
+    <method name="Previous"/>
+    <method name="Pause"/>
+    <method name="PlayPause"/>
+    <method name="Stop"/>
+    <method name="Play"/>
+    <method name="Seek"><arg direction="in" name="Offset" type="x"/></method>
+    <method name="SetPosition">
+      <arg direction="in" name="TrackId" type="o"/>
+      <arg direction="in" name="Position" type="x"/>
+    </method>
+    <method name="OpenUri"><arg direction="in" name="Uri" type="s"/></method>
+    <signal name="Seeked"><arg name="Position" type="x"/></signal>
+    <property name="PlaybackStatus" type="s" access="read"/>
+    <property name="LoopStatus" type="s" access="readwrite"/>
+    <property name="Rate" type="d" access="readwrite"/>
+    <property name="Shuffle" type="b" access="readwrite"/>
+    <property name="Metadata" type="a{sv}" access="read"/>
+    <property name="Volume" type="d" access="readwrite"/>
+    <property name="Position" type="x" access="read"/>
+    <property name="MinimumRate" type="d" access="read"/>
+    <property name="MaximumRate" type="d" access="read"/>
+    <property name="CanGoNext" type="b" access="read"/>
+    <property name="CanGoPrevious" type="b" access="read"/>
+    <property name="CanPlay" type="b" access="read"/>
+    <property name="CanPause" type="b" access="read"/>
+    <property name="CanSeek" type="b" access="read"/>
+    <property name="CanControl" type="b" access="read"/>
+  </interface>
+</node>
+"""
+
+state = {
+    "status": "Stopped", "title": "", "artist": "", "album": "", "art": "", "url": "",
+    "trackId": NO_TRACK, "lengthUs": 0, "positionUs": 0, "canNext": False,
+    "canPrev": False, "canPlay": False, "shuffle": False, "loop": "None", "volume": 1.0,
+}
+position_at = time.monotonic()   # when positionUs was last reported
+connection = None
+
+
+def send(cmd, **fields):
+    fields["cmd"] = cmd
+    sys.stdout.write(json.dumps(fields) + "\n")
+    sys.stdout.flush()
+
+
+def position():
+    pos = state["positionUs"]
+    if state["status"] == "Playing":
+        pos += int((time.monotonic() - position_at) * 1_000_000)
+    if state["lengthUs"]:
+        pos = min(pos, state["lengthUs"])
+    return max(0, pos)
+
+
+def metadata():
+    md = {"mpris:trackid": GLib.Variant("o", state["trackId"] or NO_TRACK)}
+    if state["trackId"] and state["trackId"] != NO_TRACK:
+        md["xesam:title"] = GLib.Variant("s", state["title"])
+        if state["artist"]:
+            md["xesam:artist"] = GLib.Variant("as", [state["artist"]])
+        if state["album"]:
+            md["xesam:album"] = GLib.Variant("s", state["album"])
+        if state["art"]:
+            md["mpris:artUrl"] = GLib.Variant("s", state["art"])
+        if state["url"]:
+            md["xesam:url"] = GLib.Variant("s", state["url"])
+        if state["lengthUs"]:
+            md["mpris:length"] = GLib.Variant("x", int(state["lengthUs"]))
+    return md
+
+
+def root_props():
+    return {
+        "CanQuit": GLib.Variant("b", False),
+        "CanRaise": GLib.Variant("b", True),
+        "HasTrackList": GLib.Variant("b", False),
+        "Identity": GLib.Variant("s", "USB MP3 Player"),
+        "SupportedUriSchemes": GLib.Variant("as", ["file"]),
+        "SupportedMimeTypes": GLib.Variant("as", ["audio/mpeg"]),
+    }
+
+
+def player_props():
+    has_track = state["trackId"] not in ("", NO_TRACK)
+    return {
+        "PlaybackStatus": GLib.Variant("s", state["status"]),
+        "LoopStatus": GLib.Variant("s", state["loop"]),
+        "Rate": GLib.Variant("d", 1.0),
+        "Shuffle": GLib.Variant("b", bool(state["shuffle"])),
+        "Metadata": GLib.Variant("a{sv}", metadata()),
+        "Volume": GLib.Variant("d", float(state["volume"])),
+        "Position": GLib.Variant("x", position()),
+        "MinimumRate": GLib.Variant("d", 1.0),
+        "MaximumRate": GLib.Variant("d", 1.0),
+        "CanGoNext": GLib.Variant("b", bool(state["canNext"])),
+        "CanGoPrevious": GLib.Variant("b", bool(state["canPrev"])),
+        "CanPlay": GLib.Variant("b", bool(state["canPlay"])),
+        "CanPause": GLib.Variant("b", has_track),
+        "CanSeek": GLib.Variant("b", has_track and state["lengthUs"] > 0),
+        "CanControl": GLib.Variant("b", True),
+    }
+
+
+def on_method(conn, sender, path, iface, method, params, invocation):
+    if iface == ROOT_IFACE:
+        if method == "Raise":
+            send("raise")
+    elif method == "Play":
+        send("play")
+    elif method == "Pause":
+        send("pause")
+    elif method == "PlayPause":
+        send("playPause")
+    elif method == "Stop":
+        send("stop")
+    elif method == "Next":
+        send("next")
+    elif method == "Previous":
+        send("previous")
+    elif method == "Seek":
+        send("seekBy", us=params.unpack()[0])
+    elif method == "SetPosition":
+        track, pos = params.unpack()
+        if track == state["trackId"] and 0 <= pos <= (state["lengthUs"] or pos):
+            send("seekTo", us=pos)
+    elif method == "OpenUri":
+        send("open", uri=params.unpack()[0])
+    invocation.return_value(None)
+
+
+def on_get(conn, sender, path, iface, prop):
+    props = root_props() if iface == ROOT_IFACE else player_props()
+    return props.get(prop)
+
+
+def on_set(conn, sender, path, iface, prop, value):
+    v = value.unpack()
+    if prop == "Volume":
+        send("volume", value=max(0.0, min(1.0, float(v))))
+    elif prop == "Shuffle":
+        send("shuffle", value=bool(v))
+    elif prop == "LoopStatus" and v in ("None", "Track", "Playlist"):
+        send("loop", value=v)
+    return True
+
+
+def changed(names):
+    if not connection or not names:
+        return
+    props = player_props()
+    connection.emit_signal(
+        None, PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+        GLib.Variant("(sa{sv}as)", (PLAYER_IFACE, {n: props[n] for n in names if n in props}, [])))
+
+
+def on_input(channel, condition):
+    global position_at
+    if condition & (GLib.IO_HUP | GLib.IO_ERR):
+        loop.quit()
+        return False
+    status, line, _, _ = channel.read_line()
+    if status == GLib.IOStatus.EOF:
+        loop.quit()
+        return False
+    try:
+        update = json.loads(line)
+    except ValueError:
+        return True
+    before = player_props()
+    seeked = update.pop("seeked", False)
+    for key, value in update.items():
+        if key in state:
+            state[key] = value
+    if "positionUs" in update:
+        position_at = time.monotonic()
+    after = player_props()
+    # Position is read on demand, not announced; a jump is a Seeked signal.
+    changed([n for n in after if n != "Position" and after[n] != before[n]])
+    if seeked and connection:
+        connection.emit_signal(None, PATH, PLAYER_IFACE, "Seeked", GLib.Variant("(x)", (position(),)))
+    return True
+
+
+def on_bus(conn, name):
+    global connection
+    connection = conn
+    info = Gio.DBusNodeInfo.new_for_xml(XML)
+    for iface in info.interfaces:
+        conn.register_object(PATH, iface, on_method, on_get, on_set)
+
+
+loop = GLib.MainLoop()
+Gio.bus_own_name(Gio.BusType.SESSION, BUS_NAME, Gio.BusNameOwnerFlags.REPLACE | Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT,
+                 on_bus, None, lambda conn, name: loop.quit())
+stdin = GLib.IOChannel.unix_new(sys.stdin.fileno())
+GLib.io_add_watch(stdin, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, on_input)
+try:
+    loop.run()
+except KeyboardInterrupt:
+    pass
