@@ -49,7 +49,9 @@ libraries organised as `Artist - Album/NN. Artist - Title.mp3`.
   Up going anywhere on the file system), artwork, title/artist/album,
   a spectrum visualizer of the playing track, seek and volume, shuffle, repeat,
   prev/play/stop/next, the previous track, and a scrollable "Up next" queue of
-  every remaining track (click any of them to jump to it).
+  every remaining track (click any of them to jump to it), drawn as a rolling
+  drum: rows further down are foreshortened, closer together and dimmer, and
+  roll out of sight over the bottom (and curl away at the top as you scroll).
 - Safe removal: **Stop** lets go of every file the player has open on the
   drive (both crossfade decks, the visualizer and the tag/loudness scans), so
   the drive can be unmounted or unplugged; Play loads the track again. The

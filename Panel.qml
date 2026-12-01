@@ -1490,6 +1490,27 @@ Panel {
                 radius: Style.spacing.labelGap
                 color: queueMouse.containsMouse ? Style.selectedFillFor(root.fg, root.accent) : "transparent"
 
+                // A rolling drum rather than a flat list: each row's place in
+                // the list is mapped onto a cylinder turning away from the
+                // viewer, so rows further down are foreshortened, closer
+                // together and dimmer, and roll out of sight at the bottom
+                // (and curl away at the top while scrolling). Computed from
+                // the layout position, so the layout itself is untouched.
+                readonly property real arc: 1.15     // radians of drum in view
+                readonly property real centre: y - queueList.contentY + height / 2
+                readonly property real angle: Math.max(-Math.PI / 2, Math.min(Math.PI / 2, centre / queueList.height * arc))
+                readonly property real facing: Math.cos(angle)
+                opacity: Math.pow(facing, 1.6)
+                transform: [
+                  Scale {
+                    origin.x: queueRow.width / 2
+                    origin.y: queueRow.height / 2
+                    xScale: 0.92 + 0.08 * queueRow.facing
+                    yScale: Math.max(0.05, queueRow.facing)
+                  },
+                  Translate { y: queueList.height / Math.sin(queueRow.arc) * Math.sin(queueRow.angle) - queueRow.centre }
+                ]
+
                 onTrackIndexChanged: root.svc.requestMeta(trackIndex)
                 Component.onCompleted: root.svc.requestMeta(trackIndex)
 
