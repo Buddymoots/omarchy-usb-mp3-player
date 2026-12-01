@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Usage: history <data-dir> <command> [args...]
+
+Play history, kept as <data-dir>/history.tsv: one "<unix time>\\t<path>" line
+per play (a track counts once half of it, or four minutes, has been heard).
+Every command prints one JSON object:
+
+  add <path>                  {"ok"}
+  surprise <index> [exclude]  {"ok", "path", "name", "tracks", "unplayed", "albums"}
+                              a random album from the search index (written by
+                              bin/index) none of whose tracks has been played;
+                              "exclude" is an album to skip (the one playing)
+  stats                       {"plays", "tracks", "albums",
+                               "recent": [{"path", "time"}, ...]}  (newest first)
+
+An album is a folder of mp3s, with cd1/, disc 2/ ... folded into the folder
+above (as search does). Only folders of 3 to 60 tracks count as albums for
+"surprise", so loose singles and huge mix dumps are left out.
+"""
+import json
+import os
+import random
+import re
+import sys
+import time
+
+DISC = re.compile(r"^(cd|disc|disk)\s*\d+$", re.I)
+MIN_TRACKS, MAX_TRACKS = 3, 60
+
+
+def album_of(path):
+    folder = os.path.dirname(path)
+    if DISC.match(os.path.basename(folder)):
+        folder = os.path.dirname(folder)
+    return folder
+
+
+def plays(file):
+    try:
+        with open(file, encoding="utf-8", errors="surrogateescape") as f:
+            for line in f:
+                stamp, _, path = line.rstrip("\n").partition("\t")
+                if path:
+                    yield stamp, path
+    except FileNotFoundError:
+        return
+
+
+def main():
+    folder, command, args = sys.argv[1], sys.argv[2], sys.argv[3:]
+    os.makedirs(folder, exist_ok=True)
+    log = os.path.join(folder, "history.tsv")
+
+    if command == "add" and len(args) == 1:
+        with open(log, "a", encoding="utf-8", errors="surrogateescape") as f:
+            f.write("%d\t%s\n" % (time.time(), args[0]))
+        print(json.dumps({"ok": True}))
+
+    elif command == "surprise" and args:
+        index = args[0]
+        exclude = args[1] if len(args) > 1 else ""
+        played = {album_of(p) for _, p in plays(log)}
+        counts = {}
+        try:
+            with open(index, encoding="utf-8", errors="surrogateescape") as f:
+                for line in f:
+                    path = line.rstrip("\n").split("\t", 2)[-1]
+                    a = album_of(path)
+                    counts[a] = counts.get(a, 0) + 1
+        except FileNotFoundError:
+            print(json.dumps({"ok": False, "error": "The search index isn't built yet"}))
+            return
+        albums = [a for a, n in counts.items() if MIN_TRACKS <= n <= MAX_TRACKS]
+        fresh = [a for a in albums if a not in played and a != exclude and os.path.isdir(a)]
+        if not fresh:
+            last = exclude in counts and exclude not in played
+            print(json.dumps({"ok": False, "unplayed": 0, "albums": len(albums),
+                              "error": "This is the last album you haven't played" if last
+                              else "You've played every album"}))
+            return
+        pick = random.choice(fresh)
+        print(json.dumps({"ok": True, "path": pick, "name": os.path.basename(pick),
+                          "tracks": counts[pick], "unplayed": len(fresh), "albums": len(albums)}))
+
+    elif command == "stats":
+        entries = list(plays(log))
+        print(json.dumps({
+            "plays": len(entries),
+            "tracks": len({p for _, p in entries}),
+            "albums": len({album_of(p) for _, p in entries}),
+            "recent": [{"path": p, "time": int(t)} for t, p in reversed(entries[-20:])],
+        }))
+
+    else:
+        print(json.dumps({"ok": False, "error": "Unknown command: %s" % command}))
+
+
+if __name__ == "__main__":
+    main()

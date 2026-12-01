@@ -35,7 +35,7 @@ eject button. No privileges are needed: everything runs as you, reads
 only the folders you browse or search (by default the drives mounted under
 `/run/media/$USER`; open a USB drive in the file manager once to mount it),
 and writes only to `~/.cache/usb-player`, `~/.local/state/usb-player` and
-`~/.local/share/usb-player` (playlists).
+`~/.local/share/usb-player` (playlists and play history).
 
 Titles, artists and artwork come from the mp3 tags when present. Search works
 on folder and file names (fast on libraries of 200k+ tracks), so it suits
@@ -74,6 +74,13 @@ libraries organised as `Artist - Album/NN. Artist - Title.mp3`.
   `~/.cache/usb-player/index.tsv` and is rebuilt when it is a day old or the
   folders directly under `rootPath` change (e.g. a drive is plugged in);
   `omarchy-shell usbplayer reindex` forces it.
+- Play history and Surprise me: every track you actually listen to (half of
+  it, or four minutes, whichever comes first; skipping and seeking don't
+  count) is logged in `~/.local/share/usb-player/history.tsv`. The wand button
+  in the popup header picks a random album from the drive-wide search index
+  that you've never played a track from, and plays it ("Surprise: … · 9,284
+  albums still unplayed"). Albums are folders of 3 to 60 tracks (`cd1/`,
+  `cd2/` folded in, as in search), so loose singles and mix dumps are skipped.
 - Media keys (MPRIS): the player publishes itself on the session bus as an
   MPRIS media player (`org.mpris.MediaPlayer2.usbmp3player`, via `bin/mpris`),
   so your keyboard's play/pause, next and previous keys (Omarchy binds them to
@@ -177,6 +184,8 @@ Set in Omarchy's settings for the widget, or inline on its entry in
 
 ```bash
 omarchy-shell usbplayer toggle | next | previous | stop | eject | shuffle
+omarchy-shell usbplayer surprise                      # play a random album you haven't played
+omarchy-shell usbplayer history                       # JSON: play counts and recent plays
 omarchy-shell usbplayer mpris                         # JSON: the state last sent to media clients
 omarchy-shell usbplayer playlists                     # JSON: playlists, highlighted, playing
 omarchy-shell usbplayer playlistCreate "Road Trip" | playlistHighlight "Road Trip"
@@ -201,7 +210,7 @@ omarchy-shell usbplayer status
 ```bash
 omarchy plugin remove io.github.buddymoots.usb-mp3-player
 rm -rf ~/.local/state/usb-player ~/.cache/usb-player   # optional: playback state and cache
-rm -rf ~/.local/share/usb-player                       # optional: your playlists
+rm -rf ~/.local/share/usb-player                       # optional: your playlists and play history
 ```
 
 ## Development

@@ -226,6 +226,8 @@ Item {
     lastError = ""
     notice = ""
     _heldPositionMs = 0
+    _listenedMs = 0
+    _counted = false
     resetSpectrum()
     var start = musicStartMs(tracks[i])
     if (start > 0) _pendingSeekMs = start
@@ -490,7 +492,7 @@ Item {
     meta = next
   }
 
-  // omarchy-shell usbplayer <toggle|next|previous|stop|eject|playlists|playlistCreate <n>|playlistHighlight <n>|playlistAdd|playlistPlay <n>|playlistStop|visualizer <bars|scope|matrix|dots|helix|stars|cloud|vector|cycle>|shuffle|crossfade <s>|volume <0-100>|search <q>|results|playResult <n>|reindex|repeat <off|all|one|cycle>|open <dir>|status>
+  // omarchy-shell usbplayer <toggle|next|previous|stop|eject|surprise|history|playlists|playlistCreate <n>|playlistHighlight <n>|playlistAdd|playlistPlay <n>|playlistStop|visualizer <bars|scope|matrix|dots|helix|stars|cloud|vector|cycle>|shuffle|crossfade <s>|volume <0-100>|search <q>|results|playResult <n>|reindex|repeat <off|all|one|cycle>|open <dir>|status>
   // so playback can be bound to keys in ~/.config/hypr/bindings.lua.
   IpcHandler {
     target: "usbplayer"
@@ -499,6 +501,10 @@ Item {
     function previous(): void { root.previous() }
     function stop(): void { root.stop() }
     function eject(): void { root.eject() }
+    // Plays a random album you haven't played yet.
+    function surprise(): void { root.surprise() }
+    // Play history: counts and recent plays (refreshed in the background).
+    function history(): string { root.refreshHistory(); return JSON.stringify(root.historyStats) }
     function mpris(): string { return JSON.stringify({ running: mprisProc.running, last: JSON.parse(root._mprisLast || "null") }) }
     function playlists(): string {
       return JSON.stringify({ playlists: root.playlists, highlighted: root.highlightedPlaylist,
@@ -660,6 +666,69 @@ Item {
     onTriggered: mprisProc.running = true
   }
 
+  // ------------------------------------------------------------- history
+
+  // Every play is logged by bin/history (in dataDir/history.tsv) once half
+  // the track, or four minutes, has actually been heard. "Surprise me" picks
+  // a random album from the search index none of whose tracks is in it.
+  property real _listenedMs: 0
+  property bool _counted: false
+  property bool surprising: false
+  property bool _surpriseAfterIndex: false
+  property string _noticeAfterScan: ""
+  property var historyStats: ({ plays: 0, tracks: 0, albums: 0, recent: [] })
+
+  Timer {
+    interval: 1000
+    repeat: true
+    running: root.playing
+    onTriggered: root.countListening(1000)
+  }
+
+  function countListening(ms) {
+    if (_counted || index < 0) return
+    _listenedMs += ms
+    var need = duration > 0 ? Math.max(10000, Math.min(240000, duration / 2)) : 240000
+    if (_listenedMs < need) return
+    _counted = true
+    helperCommand(["python3", "-I", binDir + "/history", dataDir, "add", tracks[index]], function(r) {})
+  }
+
+  function refreshHistory() {
+    helperCommand(["python3", "-I", binDir + "/history", dataDir, "stats"], function(r) {
+      if (r && r.recent) historyStats = r
+    })
+  }
+
+  // The album a track belongs to (cd1/, disc 2/ ... folded into the folder
+  // above), as bin/history and search see it.
+  function albumOf(path) {
+    var folder = String(path).substring(0, String(path).lastIndexOf("/"))
+    var last = folder.substring(folder.lastIndexOf("/") + 1)
+    return /^(cd|disc|disk)\s*\d+$/i.test(last) ? folder.substring(0, folder.lastIndexOf("/")) : folder
+  }
+
+  function surprise() {
+    if (surprising) return
+    surprising = true
+    flash("Picking an album you haven't played…")
+    // Make sure the index is current first (quick when it is).
+    _surpriseAfterIndex = true
+    ensureIndex("")
+  }
+
+  function pickSurprise() {
+    var playingAlbum = index >= 0 ? albumOf(tracks[index]) : ""
+    helperCommand(["python3", "-I", binDir + "/history", dataDir, "surprise", indexFile, playingAlbum], function(r) {
+      surprising = false
+      if (!r || !r.ok) { flash(r && r.error ? r.error : "Couldn't pick an album"); return }
+      var left = r.unplayed - 1
+      _noticeAfterScan = "Surprise: " + r.name + " · " + (left === 0 ? "the last album you haven't played"
+        : left.toLocaleString(Qt.locale(), "f", 0) + (left === 1 ? " album" : " albums") + " still unplayed")
+      openFolder(r.path, true)
+    })
+  }
+
   // ------------------------------------------------------------- playlists
 
   // Playlists are .m3u8 files in playlistDir, managed by bin/playlist. One
@@ -684,7 +753,13 @@ Item {
 
   // Runs bin/playlist commands one at a time; done(result) gets its JSON.
   function playlistCommand(args, done) {
-    _plQueue = _plQueue.concat([{ args: args, done: done }])
+    helperCommand(["python3", "-I", binDir + "/playlist", playlistDir].concat(args), done)
+  }
+
+  // Runs small helper commands (playlists, history) one at a time;
+  // done(result) gets the JSON they print.
+  function helperCommand(command, done) {
+    _plQueue = _plQueue.concat([{ command: command, done: done }])
     pumpPlaylist()
   }
 
@@ -693,7 +768,7 @@ Item {
     _plJob = _plQueue[0]
     _plQueue = _plQueue.slice(1)
     _plOutput = ""
-    playlistProc.command = ["python3", "-I", binDir + "/playlist", playlistDir].concat(_plJob.args)
+    playlistProc.command = _plJob.command
     playlistProc.running = true
   }
 
@@ -1210,6 +1285,7 @@ Item {
       root.indexing = false
       indexMeta.reload()
       if (root.searchQuery && !searchProc.running) root.search(root.searchQuery)
+      if (root._surpriseAfterIndex) { root._surpriseAfterIndex = false; root.pickSurprise() }
     }
   }
 
@@ -1272,6 +1348,7 @@ Item {
       }
       if (root._autoplayAfterScan) root.playAt(Math.max(0, root.order.indexOf(start)))
       else { root.pos = 0; root.index = root.order[0]; root.requestNearbyMeta() }
+      if (root._noticeAfterScan) { root.flash(root._noticeAfterScan); root._noticeAfterScan = "" }
     }
   }
 

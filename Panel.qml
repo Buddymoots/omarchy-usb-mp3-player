@@ -292,6 +292,15 @@ Panel {
               onClicked: root.showPlaylists(!root.showingPlaylists)
             }
             Button {
+              iconText: "\uf0d0"   // wand
+              tooltipText: "Surprise me: play a random album you've never played"
+              foreground: root.fg
+              visible: !root.browsing
+              enabled: root.svc !== null && !root.svc.surprising
+              opacity: enabled ? 1 : 0.5
+              onClicked: { root.showingPlaylists = false; root.svc.surprise() }
+            }
+            Button {
               iconText: "󰍉"
               tooltipText: "Search all drives"
               foreground: root.fg
